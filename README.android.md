@@ -24,6 +24,8 @@
 
 从仓库的 **Actions → Android APK** 查看构建，成功后可在运行页面下载 `mygo-music-android-apk`，解压得到 APK 和 SHA-256 校验文件。测试包由 Android 调试密钥签名，适合侧载验证。
 
+发布 GitHub Release 后，CI 会按标签对应的提交构建，并把 APK 附到该 Release 的 **Assets**。版本和文件名取自标签。参见[发布说明](RELEASING.md)。
+
 本地需要 Go 1.27.3、Bun、JDK 17、Android SDK 36 和 Android NDK `27.1.12297006`。设置 `ANDROID_HOME` 和 `JAVA_HOME`，然后在 Linux、macOS 或 Git Bash 运行：
 
 ```bash

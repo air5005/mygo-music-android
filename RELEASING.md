@@ -1,57 +1,12 @@
-# Releasing
+# 发布安卓 APK
 
-Releases are built by [`.github/workflows/release.yml`](.github/workflows/release.yml). Installed apps update to a release once it's published.
+1. 在 GitHub 仓库的 **Releases → Draft a new release** 创建 Release。
+2. 创建新标签（如 `v0.1.27`），目标选择包含当前工作流的提交，例如最新的 `main`。已有标签会使用标签当前指向的提交。
+3. 填写发布说明并点击 **Publish release**。正式发布和预发布都会触发 **Android APK** 工作流。
+4. 构建成功后，对应版本的 `mygo-music-android-0.1.27.apk` 会出现在该 Release 的 **Assets**。构建记录和 SHA-256 校验文件可在 Actions 中查看。
 
-## Cut a release
+标签支持 `v1.2.3` 或 `v1.2.3-rc.1`。发布时 APK 的版本名称和文件名都来自标签。推送 `main` 或手动运行 Actions 会生成测试产物。
 
-1. Make sure `main` is clean and the tests pass:
+现有打包使用调试签名。不同 GitHub 托管运行器生成的 APK 可能需要卸载旧包再安装。用于连续覆盖升级的发行包须配置固定的安卓签名密钥。
 
-   ```bash
-   go test ./internal/...
-   ```
-
-2. Add a section for the new version at the top of [`CHANGELOG.md`](CHANGELOG.md), in the same style as the ones below it, and add its compare link at the bottom. Leave out website and test-only changes.
-
-3. Bump `version` in [`mygo.config.ts`](mygo.config.ts).
-
-4. Commit with the bare version as the message, tag it, and push both:
-
-   ```bash
-   git commit -am "0.1.6"
-   git tag v0.1.6
-   git push origin main v0.1.6
-   ```
-
-   The tag must match the version in `mygo.config.ts`, or the workflow stops. You can also run the workflow by hand (`gh workflow run release.yml`) instead of pushing a tag. It then tags the version in `mygo.config.ts` itself.
-
-5. Wait for the workflow (`gh run watch`). It creates a **draft** release, using the version's `CHANGELOG.md` section as the notes, and uploads the macOS, Windows and Linux builds, their installers, the update manifests and the deltas from earlier versions.
-
-6. Check the draft's notes and assets, then publish it:
-
-   ```bash
-   gh release edit v0.1.6 --draft=false --latest
-   ```
-
-   Installed apps only pick up the update once it's published.
-
-7. Deploy the website. Its download pages read the latest release when it's built, so they show the old version until it's deployed again:
-
-   ```bash
-   bun run deploy
-   ```
-
-   This runs `vite build && wrangler deploy` in `website/`, and needs Wrangler signed in to the Cloudflare account (`bunx wrangler login`).
-
-## Secrets
-
-The workflow needs these repository secrets:
-
-| Secret | Used for |
-| --- | --- |
-| `MACOS_CERTIFICATE`, `MACOS_CERTIFICATE_PASSWORD` | The Developer ID certificate (base64 `.p12`) that signs the macOS app |
-| `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` | Notarizing the macOS disk images |
-| `MYGO_UPDATER_PRIVATE_KEY` | Signing the updates; its public key is `updates.publicKey` in `mygo.config.ts` |
-
-## Podcast caption libraries
-
-The sherpa-onnx libraries are released separately, as the `sherpa-onnx-<version>` prerelease, and only change when that version changes. See the README.
+此流程在发布后上传附件，仓库需允许修改已发布 Release 的附件。使用工作流的默认 `GITHUB_TOKEN` 新建 Release 不会触发本工作流，通过 GitHub 网页或已登录用户的 `gh release create` 发布即可自动打包。

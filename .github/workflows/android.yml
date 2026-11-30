@@ -3,25 +3,49 @@ name: Android APK
 on:
   push:
     branches: [main]
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: android-${{ github.ref }}
-  cancel-in-progress: true
+  group: android-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   package:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
       - uses: oven-sh/setup-bun@v2
+      - name: Determine the APK version
+        id: version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
+              echo '::error::Use a release tag like v1.2.3 or v1.2.3-rc.1.'
+              exit 1
+            fi
+            version="${RELEASE_TAG#v}"
+            echo "MYGO_MUSIC_ANDROID_VERSION=$version" >> "$GITHUB_ENV"
+          else
+            version=$(MYGO_MUSIC_ANDROID=1 bun -e 'console.log((await import("./mygo.config.ts")).default({ command: "build" }).version)')
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -37,12 +61,14 @@ jobs:
           go test ./internal/plugin
       - name: Check the APK launchers, minimum API and ABIs
         shell: bash
+        env:
+          APK_VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          apk=(build/android/mygo-music-android-*.apk)
-          test "${#apk[@]}" -eq 1
-          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "${apk[0]}" > apk-info.txt
+          apk="mygo-music-android-${APK_VERSION}.apk"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "build/android/$apk" > apk-info.txt
           cat apk-info.txt
+          grep '^package:' apk-info.txt | grep -Fq "versionName='$APK_VERSION'"
           grep -q "^sdkVersion:'26'$" apk-info.txt
           grep -q '^launchable-activity:' apk-info.txt
           grep -q '^leanback-launchable-activity:' apk-info.txt
@@ -51,13 +77,44 @@ jobs:
           for abi in arm64-v8a armeabi-v7a x86_64; do
             grep -q "^native-code:.*'$abi'" apk-info.txt
           done
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "${apk[0]}"
-          (cd build/android && sha256sum -- *.apk > SHA256SUMS)
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "build/android/$apk"
+          (cd build/android && sha256sum -- "$apk" > SHA256SUMS)
       - uses: actions/upload-artifact@v7
         with:
           name: mygo-music-android-apk
           path: |
-            build/android/mygo-music-android-*.apk
+            build/android/mygo-music-android-${{ steps.version.outputs.version }}.apk
             build/android/SHA256SUMS
             apk-info.txt
           if-no-files-found: error
+
+  publish:
+    name: Upload APK to GitHub Release
+    if: github.event_name == 'release'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: mygo-music-android-apk
+          path: release-artifact
+      - name: Attach the verified APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ github.event.release.id }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          APK_VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd release-artifact/build/android
+          sha256sum --check SHA256SUMS
+          apk="mygo-music-android-${APK_VERSION}.apk"
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID")
+          jq -e --arg tag "$RELEASE_TAG" '.tag_name == $tag and .draft == false' <<< "$release" >/dev/null
+          if jq -e --arg apk "$apk" 'any(.assets[]; .name == $apk and .state == "uploaded" and .size > 0)' <<< "$release" >/dev/null; then
+            echo "$apk is already attached to $RELEASE_TAG."
+            exit 0
+          fi
+          gh release upload "$RELEASE_TAG" "$apk" --repo "$GITHUB_REPOSITORY"

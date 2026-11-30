@@ -7,7 +7,7 @@ export default ({ command }: { command: string }) => ({
   name: "MyGo Music",
   identifier: androidBuild ? "io.github.air5005.mygomusic" : "dev.egoist.music",
   slug: androidBuild ? "mygo-music-android" : "mygo-music",
-  version: "0.1.26",
+  version: (androidBuild && process.env.MYGO_MUSIC_ANDROID_VERSION) || "0.1.26",
   out: "build",
   urlSchemes: [androidBuild ? "mygo-music-android" : command === "dev" ? "mygo-music-dev" : "mygo-music"],
   updates: androidBuild ? undefined : {
