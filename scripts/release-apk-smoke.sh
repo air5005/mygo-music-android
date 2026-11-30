@@ -14,6 +14,9 @@ trap collect_logs EXIT
 
 adb shell getprop ro.build.version.sdk | tee qa/api.txt
 adb shell getprop ro.product.cpu.abilist | tee qa/abis.txt
+adb shell settings put global device_provisioned 1
+adb shell settings put secure user_setup_complete 1
+adb shell am force-stop com.google.android.tvlauncher
 adb install release.apk | tee qa/install.txt
 grep -qx Success <(tr -d '\r' < qa/install.txt)
 
@@ -42,7 +45,8 @@ capture home
 adb shell input keyevent KEYCODE_DPAD_CENTER
 sleep 2
 capture sources
-grep -Eq 'Install from GitHub|从 GitHub 安装' qa/sources.xml
+check_foreground
+grep -Eq '(text|content-desc)="(Back|返回)"' qa/sources.xml
 echo 'D-pad center opened the source selector'
 
 sleep 35
@@ -60,7 +64,7 @@ adb shell input keyevent KEYCODE_BACK
 sleep 2
 check_foreground
 capture back
-if grep -Eq 'Install from GitHub|从 GitHub 安装' qa/back.xml; then
+if grep -Eq '(text|content-desc)="(Back|返回)"' qa/back.xml; then
   echo 'D-pad back did not close the source selector' >&2
   exit 1
 fi

@@ -34,6 +34,7 @@ jobs:
           api-level: 36
           target: android-tv
           arch: x86_64
+          profile: tv_1080p
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -noaudio
           script: bash scripts/release-apk-smoke.sh
       - uses: actions/upload-artifact@v7
