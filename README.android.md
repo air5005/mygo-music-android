@@ -4,7 +4,7 @@
 
 ## 默认音源
 
-安卓首版的默认目录包括以下九个 MyGo 插件。目标是在联网后自动安装，让手机和电视能从来源选择器直接切换。
+安卓首版在首次联网启动时从插件作者仓库下载以下九个固定版本，并在校验 SHA-256 和插件标识后安装。安装成功后出现在来源选择器。失败的源会在下一次启动重试，已经安装过并移除的源不会自动装回来。
 
 | 音源 | 上游插件 |
 | --- | --- |
@@ -18,7 +18,19 @@
 | Incompetech | [Jimmyzzt/mygo-music-incompetech](https://github.com/Jimmyzzt/mygo-music-incompetech) |
 | RoamDial | [GYRYEZ/mygo-music-roamdial](https://github.com/GYRYEZ/mygo-music-roamdial) |
 
-免登录播放的验收以各平台可匿名试听的曲目为准。RoamDial 使用电台播放场景验收。
+免登录播放取决于各平台当时开放的曲目、地区和网络。RoamDial 是网络电台。Bilibili 的普通 AAC 播放不依赖桌面外部解码程序。安卓首次安装使用插件的网络权限，外部程序权限保持未授权。
+
+## 构建 APK
+
+从仓库的 **Actions → Android APK** 查看构建，成功后可在运行页面下载 `mygo-music-android-apk`，解压得到 APK 和 SHA-256 校验文件。测试包由 Android 调试密钥签名，适合侧载验证。
+
+本地需要 Go 1.27.3、Bun、JDK 17、Android SDK 36 和 Android NDK `27.1.12297006`。设置 `ANDROID_HOME` 和 `JAVA_HOME`，然后在 Linux、macOS 或 Git Bash 运行：
+
+```bash
+bash scripts/build-android.sh
+```
+
+脚本基于 MyGo `v0.10.0` 和仓库内的电视补丁构建。输出在 `build/android/`。通用包包含 `arm64-v8a`、`armeabi-v7a` 和 `x86_64`，应用 ID 为 `io.github.air5005.mygomusic`。可传入 `android/arm64`、`android/arm` 或 `android/amd64` 单独构建某个 ABI。
 
 ## 设备验收
 

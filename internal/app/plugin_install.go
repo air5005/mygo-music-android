@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/url"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -27,6 +28,9 @@ import (
 // linkScheme is the scheme of the app's links, declared in mygo.config.ts: the
 // development app's is its own, which leaves the installed app's links to it.
 var linkScheme = func() string {
+	if runtime.GOOS == "android" {
+		return "mygo-music-android"
+	}
 	if mygo.IsDev() {
 		return "mygo-music-dev"
 	}

@@ -1,11 +1,10 @@
-# Runs the tests on every push to main and every pull request, on Linux and
+# Runs the tests on demand and on every pull request, on Linux and
 # on macOS, since some tests, like the notch's, only run on macOS and skip
 # elsewhere.
 name: Test
 
 on:
-  push:
-    branches: [main]
+  workflow_dispatch:
   pull_request:
 
 permissions:

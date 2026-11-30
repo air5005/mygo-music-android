@@ -3,6 +3,8 @@ package plugin
 import (
 	"archive/zip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -170,13 +172,13 @@ func withToken() bool { return !tokenRefused.Load() && githubToken() != "" }
 // githubSend gets url, as the listener when it's GitHub's API and they have a
 // token, which goes nowhere else. One GitHub refuses is dropped, and the request
 // sent again without it.
-func githubSend(url, accept string) (*http.Response, error) {
+func githubSend(ctx context.Context, url, accept string) (*http.Response, error) {
 	token := ""
 	if strings.HasPrefix(url, githubAPI+"/") && withToken() {
 		token = githubToken()
 	}
 	for {
-		req, err := http.NewRequest("GET", url, nil)
+		req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -199,7 +201,7 @@ func githubSend(url, accept string) (*http.Response, error) {
 }
 
 func githubGet(path string, out any) (status int, err error) {
-	res, err := githubSend(githubAPI+path, "application/vnd.github+json")
+	res, err := githubSend(context.Background(), githubAPI+path, "application/vnd.github+json")
 	if err != nil {
 		return 0, err
 	}
@@ -298,7 +300,11 @@ func Fetch(repo, dir string) (*Pending, error) {
 // FetchRelease is Fetch of a release Latest found already, without asking GitHub
 // again what there is.
 func FetchRelease(rel *Release, dir string) (*Pending, error) {
-	return pending(dir, func(tmp string) (*Pending, error) { return fetchInto(rel, tmp) })
+	return fetchRelease(context.Background(), rel, dir, "")
+}
+
+func fetchRelease(ctx context.Context, rel *Release, dir, digest string) (*Pending, error) {
+	return pending(dir, func(tmp string) (*Pending, error) { return fetchInto(ctx, rel, tmp, digest) })
 }
 
 // pending makes a plugin waiting to be installed, in a folder of its own in dir
@@ -321,9 +327,9 @@ func pending(dir string, into func(tmp string) (*Pending, error)) (*Pending, err
 	return p, nil
 }
 
-func fetchInto(rel *Release, tmp string) (*Pending, error) {
+func fetchInto(ctx context.Context, rel *Release, tmp, digest string) (*Pending, error) {
 	archive := filepath.Join(tmp, "archive.zip")
-	if err := download(rel.url, archive); err != nil {
+	if err := download(ctx, rel.url, archive, digest); err != nil {
 		return nil, err
 	}
 	unpacked := filepath.Join(tmp, "unpacked")
@@ -452,14 +458,14 @@ func copyFile(from, to string, perm os.FileMode, limit int64) (int64, error) {
 	return n, out.Close()
 }
 
-func download(url, path string) error {
+func download(ctx context.Context, url, path, digest string) error {
 	// An asset from the API comes as itself with this, and as its description
 	// without; a zipball refuses it.
 	accept := ""
 	if strings.Contains(url, "/releases/assets/") {
 		accept = "application/octet-stream"
 	}
-	res, err := githubSend(url, accept)
+	res, err := githubSend(ctx, url, accept)
 	if err != nil {
 		return err
 	}
@@ -472,12 +478,20 @@ func download(url, path string) error {
 		return err
 	}
 	defer f.Close()
-	n, err := io.Copy(f, io.LimitReader(res.Body, maxArchive+1))
+	var output io.Writer = f
+	hash := sha256.New()
+	if digest != "" {
+		output = io.MultiWriter(f, hash)
+	}
+	n, err := io.Copy(output, io.LimitReader(res.Body, maxArchive+1))
 	if err != nil {
 		return err
 	}
 	if n > maxArchive {
 		return errors.New("the plugin's archive is too large")
+	}
+	if digest != "" && digest != hex.EncodeToString(hash.Sum(nil)) {
+		return errors.New("the plugin's archive checksum does not match")
 	}
 	return f.Close()
 }
@@ -624,9 +638,16 @@ func (p *Pending) Discard() { os.RemoveAll(p.tmp) }
 // too: the new one can't take its name, and what it signed in to. One from this
 // machine is from nowhere, as one dropped in is, and replaces only such.
 func (p *Pending) Install(dir string) error {
+	return p.install(dir, true)
+}
+
+func (p *Pending) install(dir string, replace bool) error {
 	defer os.RemoveAll(p.tmp)
 	target := filepath.Join(dir, p.Manifest.ID)
 	if _, err := os.Stat(target); err == nil {
+		if !replace {
+			return fmt.Errorf("a plugin called %s is already installed", p.Manifest.ID)
+		}
 		var was Origin
 		readJSON(filepath.Join(target, originFile), &was)
 		if was.Repo != p.Repo {
@@ -641,6 +662,11 @@ func (p *Pending) Install(dir string) error {
 		if err := os.WriteFile(filepath.Join(p.root, originFile), b, 0o644); err != nil {
 			return err
 		}
+	}
+	if !replace {
+		// A competing install may have won since Stat. Renaming over a nonempty
+		// plugin directory fails without moving or removing the installed copy.
+		return os.Rename(p.root, target)
 	}
 	// Out of the way, then in, so that what fails leaves the one there.
 	old := filepath.Join(p.tmp, "replaced")

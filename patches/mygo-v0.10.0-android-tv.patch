@@ -1,0 +1,231 @@
+diff --git a/cmd/mygo/android.go b/cmd/mygo/android.go
+index 400fe25..72af8f7 100644
+--- a/cmd/mygo/android.go
++++ b/cmd/mygo/android.go
+@@ -237,6 +237,11 @@ func androidManifest(c *Config, plugins mobilePlugins) []byte {
+ 	for _, p := range perms {
+ 		fmt.Fprintf(&b, "    <uses-permission android:name=%q />\n", p)
+ 	}
++	if c.Android.TV {
++		b.WriteString(`    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
++    <uses-feature android:name="android.software.leanback" android:required="false" />
++`)
++	}
+ 	theme := "Theme.MyGo"
+ 	if c.Android.Splash != "" {
+ 		theme = androidSplashTheme
+@@ -246,7 +251,11 @@ func androidManifest(c *Config, plugins mobilePlugins) []byte {
+         android:icon="${mygoIcon}"
+         android:supportsRtl="true"
+         android:enableOnBackInvokedCallback="true"
+-        android:theme="@style/` + theme + `">
++        android:theme="@style/` + theme + `"`)
++	if c.Android.TV {
++		b.WriteString("\n        android:banner=\"@drawable/mygo_tv_banner\"")
++	}
++	b.WriteString(`>
+         <activity
+             android:name="dev.mygo.MyGoActivity"
+             android:exported="true"
+@@ -258,6 +267,13 @@ func androidManifest(c *Config, plugins mobilePlugins) []byte {
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+ `)
++	if c.Android.TV {
++		b.WriteString(`            <intent-filter>
++                <action android:name="android.intent.action.MAIN" />
++                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
++            </intent-filter>
++`)
++	}
+ 	for _, s := range c.URLSchemes {
+ 		fmt.Fprintf(&b, `            <intent-filter>
+                 <action android:name="android.intent.action.VIEW" />
+@@ -285,6 +301,40 @@ func androidManifest(c *Config, plugins mobilePlugins) []byte {
+ 	return []byte(b.String())
+ }
+ 
++func writeAndroidTVBanner(c *Config, res string, hasIcon bool) error {
++	const resource = "mygo_tv_banner"
++	if c.Android.TVBanner != "" {
++		data, err := os.ReadFile(c.path(c.Android.TVBanner))
++		if err != nil {
++			return fmt.Errorf("android.tvBanner: %w", err)
++		}
++		img, err := png.Decode(bytes.NewReader(data))
++		if err != nil {
++			return fmt.Errorf("android.tvBanner: %w", err)
++		}
++		if img.Bounds().Size() != image.Pt(320, 180) {
++			return errors.New("android.tvBanner must be a 320 by 180 PNG")
++		}
++		return writeIconPNG(filepath.Join(res, "drawable-xhdpi", resource+".png"), img)
++	}
++
++	icon := "@android:drawable/sym_def_app_icon"
++	if hasIcon {
++		icon = "@mipmap/ic_launcher"
++	}
++	banner := fmt.Sprintf(`<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
++    <item>
++        <shape android:shape="rectangle">
++            <size android:width="160dp" android:height="90dp" />
++            <solid android:color="#102030" />
++        </shape>
++    </item>
++    <item android:width="48dp" android:height="48dp" android:gravity="center" android:drawable=%q />
++</layer-list>
++`, icon)
++	return writeResFiles(res, map[string]string{filepath.Join("drawable-xhdpi", resource+".xml"): banner})
++}
++
+ // androidIconSizes are the sizes of a launcher icon, in pixels at each
+ // density: 48dp. Those of an adaptive icon's layers are 108dp.
+ var androidIconSizes = map[string]int{"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
+@@ -445,6 +495,11 @@ func (t *androidToolchain) gradle(ctx context.Context, c, dc *Config, dir, work,
+ 	if err != nil {
+ 		return err
+ 	}
++	if dc.Android.TV {
++		if err := writeAndroidTVBanner(dc, res, hasIcon); err != nil {
++			return err
++		}
++	}
+ 	if dc.Android.Splash != "" {
+ 		if err := writeAndroidSplash(res, dc.Android.Splash); err != nil {
+ 			return err
+@@ -766,6 +821,11 @@ func androidHostKey(c, dc *Config, dir string) (string, error) {
+ 		return "", err
+ 	}
+ 	h.Write(androidManifest(dc, plugins))
++	if dc.Android.TV && dc.Android.TVBanner != "" {
++		if err := hashIfExists(h, dc.path(dc.Android.TVBanner)); err != nil {
++			return "", err
++		}
++	}
+ 	for _, sub := range []string{"mygo/src", "mygo/build.gradle.kts", "app/build.gradle.kts", "app/src"} {
+ 		if err := hashIfExists(h, filepath.Join(dir, filepath.FromSlash(sub))); err != nil {
+ 			return "", err
+diff --git a/cmd/mygo/config.go b/cmd/mygo/config.go
+index eb7d1f1..77084bb 100644
+--- a/cmd/mygo/config.go
++++ b/cmd/mygo/config.go
+@@ -321,6 +321,10 @@ type Android struct {
+ 	// Splash is the color of the screen the system shows while the app
+ 	// starts, as "#102030" (default: the theme's).
+ 	Splash string `json:"splash"`
++	// TV makes the app available through Android TV launchers.
++	TV bool `json:"tv"`
++	// TVBanner is an optional 320 by 180 PNG for the Android TV launcher.
++	TVBanner string `json:"tvBanner"`
+ }
+ 
+ // AndroidAdaptiveIcon is an icon of two layers.
+diff --git a/cmd/mygo/mobile_config_test.go b/cmd/mygo/mobile_config_test.go
+index 30d33d0..857a899 100644
+--- a/cmd/mygo/mobile_config_test.go
++++ b/cmd/mygo/mobile_config_test.go
+@@ -93,6 +93,63 @@ func TestAndroidManifestOfConfig(t *testing.T) {
+ 	}
+ }
+ 
++func TestAndroidTVManifest(t *testing.T) {
++	var c Config
++	if err := json.Unmarshal([]byte(`{"android":{"tv":true}}`), &c); err != nil {
++		t.Fatal(err)
++	}
++	m := string(androidManifest(&c, nil))
++	for _, want := range []string{
++		`<uses-feature android:name="android.hardware.touchscreen" android:required="false" />`,
++		`<uses-feature android:name="android.software.leanback" android:required="false" />`,
++		`android:banner="@drawable/mygo_tv_banner"`,
++		`android:name="android.intent.category.LAUNCHER"`,
++		`android:name="android.intent.category.LEANBACK_LAUNCHER"`,
++	} {
++		if !strings.Contains(m, want) {
++			t.Errorf("missing %s in:\n%s", want, m)
++		}
++	}
++	if m := string(androidManifest(&Config{}, nil)); strings.Contains(m, "LEANBACK_LAUNCHER") || strings.Contains(m, "mygo_tv_banner") {
++		t.Errorf("ordinary Android manifest opts in to TV:\n%s", m)
++	}
++}
++
++func TestAndroidTVBanner(t *testing.T) {
++	root := t.TempDir()
++	c := &Config{root: root}
++	res := filepath.Join(root, "res")
++	resource := filepath.Join(res, "drawable-xhdpi", "mygo_tv_banner")
++	if err := writeAndroidTVBanner(c, res, true); err != nil {
++		t.Fatal(err)
++	}
++	data, err := os.ReadFile(resource + ".xml")
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, want := range []string{`android:width="160dp"`, `android:height="90dp"`, `@mipmap/ic_launcher`} {
++		if !bytes.Contains(data, []byte(want)) {
++			t.Errorf("missing %s in:\n%s", want, data)
++		}
++	}
++	c.Android.TVBanner = "banner.png"
++	img := image.NewNRGBA(image.Rect(0, 0, 320, 180))
++	if err := writeIconPNG(filepath.Join(root, c.Android.TVBanner), img); err != nil {
++		t.Fatal(err)
++	}
++	if err := writeAndroidTVBanner(c, res, false); err != nil {
++		t.Fatal(err)
++	}
++	data, err = os.ReadFile(resource + ".png")
++	if err != nil {
++		t.Fatal(err)
++	}
++	cfg, err := png.DecodeConfig(bytes.NewReader(data))
++	if err != nil || cfg.Width != 320 || cfg.Height != 180 {
++		t.Errorf("TV banner: %dx%d, %v", cfg.Width, cfg.Height, err)
++	}
++}
++
+ func TestAndroidAdaptiveIcon(t *testing.T) {
+ 	dir := t.TempDir()
+ 	writeBytes(t, filepath.Join(dir, "fg.png"), solidPNG(t, 432, color.NRGBA{255, 0, 0, 255}))
+diff --git a/docs/configuration.md b/docs/configuration.md
+index 805835f..dd7e344 100644
+--- a/docs/configuration.md
++++ b/docs/configuration.md
+@@ -182,6 +182,8 @@ See [Linux](distribution.md#linux).
+ | `appLinks` | | the domains the app opens links of, as `example.com` |
+ | `adaptiveIcon` | | the launcher's icon, in layers: `foreground`, a square PNG, and `background`, a color |
+ | `splash` | the theme's | the color that shows as the app launches, as `#102030` |
++| `tv` | `false` | include the Android TV launcher entry and support devices without touchscreens |
++| `tvBanner` | a banner with the launcher icon | path to a 320 × 180 PNG for Android TV launchers, used when `tv` is enabled |
+ 
+ See [Building and publishing for phones](mobile/building.md).
+ 
+diff --git a/internal/mobile/android/mygo/src/main/java/dev/mygo/SurfaceWindow.kt b/internal/mobile/android/mygo/src/main/java/dev/mygo/SurfaceWindow.kt
+index 47f81c4..5b8317b 100644
+--- a/internal/mobile/android/mygo/src/main/java/dev/mygo/SurfaceWindow.kt
++++ b/internal/mobile/android/mygo/src/main/java/dev/mygo/SurfaceWindow.kt
+@@ -762,6 +762,7 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
+ 
+     companion object {
+         private val keyNames = mapOf(
++            KeyEvent.KEYCODE_DPAD_CENTER to "Enter",
+             KeyEvent.KEYCODE_ENTER to "Enter", KeyEvent.KEYCODE_ESCAPE to "Escape", KeyEvent.KEYCODE_DEL to "Backspace",
+             KeyEvent.KEYCODE_TAB to "Tab", KeyEvent.KEYCODE_SPACE to "Space", KeyEvent.KEYCODE_FORWARD_DEL to "Delete",
+             KeyEvent.KEYCODE_MOVE_HOME to "Home", KeyEvent.KEYCODE_MOVE_END to "End", KeyEvent.KEYCODE_PAGE_UP to "PageUp",
+diff --git a/packages/cli/index.d.ts b/packages/cli/index.d.ts
+index 6cf7501..be2f65a 100644
+--- a/packages/cli/index.d.ts
++++ b/packages/cli/index.d.ts
+@@ -332,6 +332,10 @@ export interface IOSLaunchScreen {
+ 
+ /** The Android app. */
+ export interface AndroidConfig {
++  /** Show this app in Android TV launchers, with a TV banner. */
++  tv?: boolean;
++  /** Optional 320 by 180 PNG for the TV launcher. Defaults to the app icon on a solid background. */
++  tvBanner?: string;
+   /** The oldest Android API level the app runs on (default: `26`, Android 8.0). */
+   minSdk?: number;
+   /** The integer version Google Play orders uploads by (default: from the version, major×10000 + minor×100 + patch). */

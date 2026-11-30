@@ -1,0 +1,2 @@
+# Unified diffs must preserve their context prefixes and line endings.
+patches/*.patch text eol=lf -whitespace

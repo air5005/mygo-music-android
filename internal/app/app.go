@@ -336,7 +336,9 @@ func Run() error {
 		queueAt:     -1,
 		cacheUsed:   -1,
 	}
-	a.useUpdater(i18n.Resolve(loadSettings().Language, systemLanguages()))
+	if runtime.GOOS != "android" {
+		a.useUpdater(i18n.Resolve(loadSettings().Language, systemLanguages()))
+	}
 	mygo.App.WhenReady(func() {
 		a.settings = loadSettings()
 		a.settings.applyAppearance()
@@ -362,7 +364,7 @@ func Run() error {
 		}
 		a.volume = a.settings.Volume
 		a.pl.SetVolume(a.volume)
-		a.win = mygo.NewWindow(mygo.WindowOptions{
+		options := mygo.WindowOptions{
 			Title:         mygo.App.Name(),
 			Width:         1180,
 			Height:        780,
@@ -378,9 +380,14 @@ func Run() error {
 			Vibrancy:             mygo.VibrancySidebar,
 			BackgroundColor:      "light-dark(#ffffff, #141416)",
 			Content:              ui.View(a.view),
-		})
-		a.setMenu()
+		}
+		a.configurePlatformWindow(&options)
+		a.win = mygo.NewWindow(options)
+		if runtime.GOOS != "android" {
+			a.setMenu()
+		}
 		a.boot()
+		a.installPlatformSources()
 		// The notch player is macOS's, over its menu bar: elsewhere it would
 		// hang at the top of the screen as a black box.
 		if runtime.GOOS == "darwin" {
@@ -397,7 +404,9 @@ func Run() error {
 		a.win.OnHide(func() { go debug.FreeOSMemory() })
 		// Shown or switched to a while after, it shows what's new.
 		a.win.OnFocus(a.freshenHome)
-		a.applyTray()
+		if runtime.GOOS != "android" {
+			a.applyTray()
+		}
 		for _, link := range a.links {
 			a.openLink(link)
 		}
