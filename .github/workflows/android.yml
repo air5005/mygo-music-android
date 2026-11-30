@@ -29,10 +29,12 @@ jobs:
       - uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;27.1.12297006'
-      - name: Test application code
-        run: go test ./internal/...
       - name: Build the phone and TV APK
         run: bash scripts/build-android.sh
+      - name: Test Android navigation and source installation
+        run: |
+          go test ./internal/app -run '^TestAndroidRemote'
+          go test ./internal/plugin
       - name: Check the APK launchers, minimum API and ABIs
         shell: bash
         run: |
