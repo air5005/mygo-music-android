@@ -1,5 +1,7 @@
 # MyGo Music
 
+本仓库基于 MyGo Music `v0.1.26`，面向安卓手机和运行 Android 的小米电视。请查阅[安卓构建、默认音源和设备验收说明](README.android.md)。
+
 A native desktop music player written in Go with [MyGo](https://github.com/egoist/mygo), no WebView. It plays your local files out of the box, and everything else comes from plugins.
 
 ## Features
