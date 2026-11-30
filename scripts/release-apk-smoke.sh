@@ -42,11 +42,18 @@ sleep 5
 check_foreground
 capture home
 
-adb shell input keyevent KEYCODE_DPAD_CENTER
+source_menu='(text|content-desc)="(Back|返回)"'
+adb shell input dpad keyevent KEYCODE_DPAD_CENTER
 sleep 2
+capture first-center
+if ! grep -Eq "$source_menu" qa/first-center.xml; then
+  # Android may use the first key to give the surface keyboard focus.
+  adb shell input dpad keyevent KEYCODE_DPAD_CENTER
+  sleep 2
+fi
 capture sources
 check_foreground
-grep -Eq '(text|content-desc)="(Back|返回)"' qa/sources.xml
+grep -Eq "$source_menu" qa/sources.xml
 echo 'D-pad center opened the source selector'
 
 sleep 35
@@ -64,7 +71,7 @@ adb shell input keyevent KEYCODE_BACK
 sleep 2
 check_foreground
 capture back
-if grep -Eq '(text|content-desc)="(Back|返回)"' qa/back.xml; then
+if grep -Eq "$source_menu" qa/back.xml; then
   echo 'D-pad back did not close the source selector' >&2
   exit 1
 fi
