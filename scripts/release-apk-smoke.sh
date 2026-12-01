@@ -38,10 +38,19 @@ check_foreground() {
   grep -E 'ResumedActivity.*io\.github\.air5005\.mygomusic/' qa/foreground.txt
 }
 capture() {
-  local name="$1"
-  timeout 25s adb shell uiautomator dump "/sdcard/mygo-$name.xml"
-  adb pull "/sdcard/mygo-$name.xml" "qa/$name.xml"
+  local name="$1" marker="$2"
+  for attempt in 1 2 3 4 5; do
+    if timeout 20s adb shell uiautomator dump "/sdcard/mygo-$name.xml" &&
+       adb pull "/sdcard/mygo-$name.xml" "qa/$name.xml" &&
+       grep -q 'android.view.SurfaceView' "qa/$name.xml" && grep -Fq "$marker" "qa/$name.xml"; then
+      adb exec-out screencap -p > "qa/$name.png"
+      return 0
+    fi
+    sleep 3
+  done
   adb exec-out screencap -p > "qa/$name.png"
+  echo "Could not read a complete accessibility snapshot for $name" >&2
+  return 1
 }
 tap_label() {
   local coords
@@ -66,21 +75,19 @@ PY
 
 sleep 10
 check_foreground
-capture home
-grep -Fq 'Local Files' qa/home.xml
+capture home 'Local Files'
 if [[ "$device" == TV ]]; then
   adb shell input dpad keyevent KEYCODE_DPAD_CENTER
 else
   tap_label home 'Local Files'
 fi
 sleep 2
-capture sources
+capture sources 'Install from GitHub'
 check_foreground
-grep -Eq '(text|content-desc)="(Back|返回)"' qa/sources.xml
 echo "$device opened the source selector"
 
 sleep 30
-capture source-list
+capture source-list 'Install from GitHub'
 python3 - <<'PY' | tee qa/source-labels.txt
 import xml.etree.ElementTree as ET
 for node in ET.parse("qa/source-list.xml").getroot().iter("node"):
@@ -92,8 +99,8 @@ PY
 adb shell input keyevent KEYCODE_BACK
 sleep 2
 check_foreground
-capture back
-if grep -Eq '(text|content-desc)="(Back|返回)"' qa/back.xml; then
+capture back 'Library'
+if grep -Fq 'Install from GitHub' qa/back.xml; then
   echo 'Back did not close the source selector' >&2
   exit 1
 fi
@@ -102,7 +109,7 @@ echo "$device returned to the app home screen"
 if [[ "$device" == phone ]]; then
   tap_label back Library
   sleep 2
-  capture library
+  capture library 'No music found'
   grep -Eq '(text|content-desc)="(Back|返回)"' qa/library.xml
   echo 'Phone opened the Library tab'
 fi
