@@ -19,10 +19,16 @@ func (a *app) configurePlatformWindow(options *mygo.WindowOptions) {
 
 // installPlatformSources keeps network and archive work off the UI thread.
 func (a *app) installPlatformSources() {
+	if a.mobileSourcesInstalling {
+		return
+	}
+	a.mobileSourcesInstalling = true
+	a.mobileSourceFailures = 0
 	ctx, cancel := context.WithCancel(context.Background())
-	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { cancel() })
+	off := mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { cancel() })
 	go func() {
 		defer cancel()
+		defer off()
 		failures := plugin.InstallAndroidStarterSources(ctx, pluginsDir(), func(id string) {
 			a.post(func() {
 				if slices.ContainsFunc(a.allLibs, func(l *library) bool { return l.id == id }) {
@@ -36,5 +42,9 @@ func (a *app) installPlatformSources() {
 		for _, err := range failures {
 			log.Printf("installing default source: %v", err)
 		}
+		a.post(func() {
+			a.mobileSourcesInstalling = false
+			a.mobileSourceFailures = len(failures)
+		})
 	}()
 }

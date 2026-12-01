@@ -7,24 +7,25 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"mygo-music/internal/local"
 	"mygo-music/internal/music"
 )
 
 const (
-	androidSource = "source"
-	androidBack   = "back"
-	androidRepo   = "repository"
-	androidQuery  = "query"
-	androidSearch = "search"
-	androidPlay   = "play"
-	androidMore   = "more"
+	androidSource          = "source"
+	androidBack            = "back"
+	androidRepo            = "repository"
+	androidQuery           = "query"
+	androidSearch          = "search"
+	androidMore            = "more"
+	androidTVSourceColumns = 3
 )
 
-// The handset and TV use the same screen. The focus order follows the
-// controls from top to bottom, including tracks in the scrolling list.
 type androidFocus struct {
 	wanted         string
+	contentFocus   string
 	choosingSource bool
+	remote         bool
 }
 
 func (a *app) androidView(c *ui.Context) {
@@ -36,32 +37,44 @@ func (a *app) androidView(c *ui.Context) {
 	c.SetTheme(&t)
 
 	w, h := c.Size()
-	padding := float32(16)
-	if w >= 720 && h >= 400 {
-		padding = 28
-	}
-	root := ui.Column(c.Key("android")).Fill().Background(p.bg).Padding(padding).Gap(12)
+	wide := w >= 720 && h >= 400
+	root := ui.Column(c.Key("android")).Fill().Background(p.bg)
 	state := ui.Local(root, "view", func() androidFocus {
 		return androidFocus{wanted: androidSource}
 	})
-	var order []string
-	bind := func(e ui.Element, id string) ui.Element {
-		order = append(order, id)
-		e.FocusBind(&state.wanted, id).FocusRing(true).FocusRingColor(p.accent).FocusRingOffset(1)
-		if e.Focused() {
+	var mainOrder, railOrder []string
+	register := func(e ui.Element, id string, order *[]string) ui.Element {
+		*order = append(*order, id)
+		e.FocusBind(&state.wanted, id).FocusRing(false)
+		if (wide || state.remote) && e.Focused() {
 			e.Border(2, p.accent)
 		}
 		return e
 	}
-	back := func() {
-		if state.choosingSource {
-			state.choosingSource = false
-		} else {
-			a.back()
-		}
-		state.wanted = androidSource
+	bind := func(e ui.Element, id string) ui.Element {
+		return register(e, id, &mainOrder)
 	}
-	canBack := state.choosingSource || len(a.history) > 0
+	rail := func(e ui.Element, id string) ui.Element {
+		return register(e, id, &railOrder)
+	}
+	openSources := func() {
+		state.choosingSource = true
+		state.wanted = "source:" + a.id
+	}
+	back := func() {
+		switch {
+		case a.nowPlaying:
+			a.nowPlaying = false
+			state.wanted = "player:expand"
+		case state.choosingSource:
+			state.choosingSource = false
+			state.wanted = androidSource
+		default:
+			a.back()
+			state.wanted = androidSource
+		}
+	}
+	canBack := a.nowPlaying || state.choosingSource || len(a.history) > 0
 	submit := func() {
 		query := strings.TrimSpace(a.query)
 		if query == "" {
@@ -70,196 +83,340 @@ func (a *app) androidView(c *ui.Context) {
 		state.wanted = androidSearch
 		a.searchFor(route{page: pageSearch, src: a.id, query: query, kind: music.SearchTracks})
 	}
-
-	root.Children(func() {
-		ui.Row(c.Key("header")).Gap(8).AlignItems(ui.Center).Children(func() {
-			bind(androidButton(c.Key(androidSource), p, a.library.name()), androidSource).Shrink(1).MinWidth(0).
-				OnClick(func() {
-					if state.choosingSource {
-						back()
-						return
-					}
-					state.choosingSource = true
-					state.wanted = "source:" + a.id
-				})
-			if canBack {
-				bind(androidButton(c.Key(androidBack), p, T("Back")), androidBack).OnClick(back)
-			}
-		})
-
-		if state.choosingSource {
-			ui.Scroll(c.Key("sources")).Grow(1).Gap(8).Padding(3).Children(func() {
-				for _, lib := range a.libs {
-					id := "source:" + lib.id
-					bind(androidButton(c.Key(id), p, lib.name()), id).OnClick(func() {
-						a.switchSource(lib.id)
-						state.choosingSource = false
-						state.wanted = androidSource
-					})
-				}
-				bind(androidButton(c.Key(androidRepo), p, T("Install from GitHub")), androidRepo).OnClick(a.askForRepo)
-			})
+	navigate := func(page pageKind) {
+		if page == pageSearch {
+			state.wanted = androidQuery
 			return
 		}
+		a.open(route{page: page, src: a.id})
+		state.wanted = androidSource
+	}
 
-		if a.can("search") {
-			ui.Row(c.Key("search-bar")).Gap(8).AlignItems(ui.Center).Children(func() {
-				field := ui.TextInput(c.Key(androidQuery), &a.query).Label(T("Search")).Placeholder(T("Search")).
-					Grow(1).MinWidth(0).MinHeight(48).FontSize(16).Keyboard(ui.KeyboardSearch).ReturnKey(ui.ReturnSearch)
-				bind(field, androidQuery).OnSubmit(submit)
-				bind(androidButton(c.Key(androidSearch), p, T("Search")), androidSearch).OnClick(submit)
+	root.Children(func() {
+		if a.nowPlaying && a.pl.Current() != nil {
+			a.androidNowPlaying(c, bind, back)
+			return
+		}
+		a.androidHeader(c, bind, canBack, openSources, back)
+		if state.choosingSource || a.route.page == pagePlugins {
+			a.androidSources(c, bind, state, wide)
+		} else if wide {
+			ui.Row(c.Key("main-layout")).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+				a.androidRail(c, rail, navigate)
+				a.androidMain(c, bind, state, submit, openSources, true)
+			})
+		} else {
+			a.androidMain(c, bind, state, submit, openSources, false)
+		}
+		a.androidMiniPlayer(c, bind, func() {
+			a.nowPlaying = true
+			state.wanted = "player:back"
+		})
+		if !wide && !state.choosingSource {
+			ui.Box(c.Key("navigation-divider")).Height(1).Background(p.hairline)
+			ui.Row(c.Key("navigation")).Padding(4, 12).Gap(4).Background(p.bg).Children(func() {
+				a.androidNavigation(c, bind, navigate, false)
 			})
 		}
-
-		a.androidPlayer(c, bind)
-		r := a.route
-		ui.Scroll(c.Key(r)).Grow(1).Gap(8).Padding(3).Children(func() {
-			lib := a.library
-			switch r.page {
-			case pageHome:
-				if lib.home != nil {
-					a.androidBrowse(c, lib, lib.home, bind, state)
-				} else if lib.homeLoading {
-					ui.Text(c, T("Loading…")).TextColor(p.muted)
-				} else if lib.homeErr != "" {
-					ui.Text(c, lib.homeErr).TextColor(p.text)
-					bind(androidButton(c.Key(androidMore), p, T("Retry")), androidMore).OnClick(func() {
-						state.wanted = androidSource
-						a.loadHome(lib)
-					})
-				} else {
-					a.androidTracks(c, "recent:", lib.recent, bind)
-				}
-				return
-			case pageBrowse:
-				if data := lib.browses[r.id]; data != nil {
-					switch {
-					case data.page != nil:
-						a.androidBrowse(c, lib, data.page, bind, state)
-					case data.loading:
-						ui.Text(c, T("Loading…")).TextColor(p.muted)
-					case data.err != "":
-						ui.Text(c, data.err).TextColor(p.text)
-						bind(androidButton(c.Key(androidMore), p, T("Retry")), androidMore).OnClick(func() {
-							state.wanted = androidSource
-							a.loadBrowse(lib, r.id, true)
-						})
-					}
-				}
-				return
-			case pageSearch:
-			default:
-				return
-			}
-			data := lib.searches[r]
-			if data == nil {
-				return
-			}
-			tracks := data.res.Tracks
-			a.androidTracks(c, "track:", tracks, bind)
-			switch {
-			case data.page.loading:
-				ui.Text(c, T("Loading…")).TextColor(p.muted)
-			case data.page.err != "":
-				ui.Text(c, data.page.err).TextColor(p.text)
-				bind(androidButton(c.Key(androidMore), p, T("Retry")), androidMore).OnClick(func() {
-					state.wanted = androidSearch
-					a.moreResults(lib, r, data)
-				})
-			case data.page.loaded && len(tracks) == 0:
-				ui.Text(c, T("Nothing found")).TextColor(p.muted)
-			case data.page.more:
-				bind(androidButton(c.Key(androidMore), p, T("More")), androidMore).OnClick(func() {
-					if len(tracks) > 0 && !tracks[len(tracks)-1].Unavailable {
-						state.wanted = "track:" + strconv.Itoa(len(tracks)-1)
-					} else {
-						state.wanted = androidSearch
-					}
-					a.moreResults(lib, r, data)
-				})
-			}
-		})
 	})
 
-	move := func(delta int) {
-		state.wanted = androidFocusTarget(order, ui.FocusedValue(c, &state.wanted), delta)
+	move := func(delta int, across bool) {
+		state.remote = true
+		current := ui.FocusedValue(c, &state.wanted)
+		if wide && !across && strings.HasPrefix(current, "source:") && (state.choosingSource || a.route.page == pagePlugins) {
+			delta *= androidTVSourceColumns
+		}
+		inRail := slices.Contains(railOrder, current)
+		if across && len(railOrder) > 0 {
+			if delta < 0 && !inRail {
+				state.contentFocus = current
+				state.wanted = railOrder[0]
+				return
+			}
+			if delta > 0 && inRail {
+				state.wanted = state.contentFocus
+				if !slices.Contains(mainOrder, state.wanted) {
+					state.wanted = mainOrder[0]
+				}
+				return
+			}
+		}
+		order := mainOrder
+		if inRail {
+			order = railOrder
+		}
+		state.wanted = androidFocusTarget(order, current, delta)
 	}
-	c.OnShortcut(0, ui.KeyUp, func() { move(-1) })
-	c.OnShortcut(0, ui.KeyDown, func() { move(1) })
-	// A text field handles the horizontal arrows for its caret.
-	c.OnShortcut(0, ui.KeyLeft, func() { move(-1) })
-	c.OnShortcut(0, ui.KeyRight, func() { move(1) })
+	c.OnShortcut(0, ui.KeyUp, func() { move(-1, false) })
+	c.OnShortcut(0, ui.KeyDown, func() { move(1, false) })
+	c.OnShortcut(0, ui.KeyLeft, func() { move(-1, true) })
+	c.OnShortcut(0, ui.KeyRight, func() { move(1, true) })
 	if canBack {
 		c.OnShortcut(0, ui.KeyBack, back)
 		c.OnShortcut(0, ui.KeyEscape, back)
 	}
 
 	a.signInDialog(c, p)
-	a.installDialog(c, p)
+	a.installDialog(c, p, wide || state.remote)
 	if a.toast != "" {
 		c.Toast(a.toast)
 		a.toast = ""
 	}
 }
 
-// Render the playable parts of a source's Home and Browse pages. Several
-// radio plugins, including RoamDial, represent live streams as tracks here.
-func (a *app) androidBrowse(c *ui.Context, lib *library, page *music.Browse, bind func(ui.Element, string) ui.Element, state *androidFocus) {
+func (a *app) androidHeader(c *ui.Context, bind func(ui.Element, string) ui.Element, canBack bool, openSources, back func()) {
 	p := a.pal
-	if page.Title != "" {
-		androidText(c, page.Title, p.text, 20).FontWeight(700)
-	}
-	open := func(page string) {
-		state.wanted = androidSource
-		a.open(route{page: pageBrowse, src: lib.id, id: page})
-	}
-	for i, section := range page.Sections {
-		if len(section.Tracks)+len(section.Stations)+len(section.Links) == 0 && section.MorePage == "" {
+	ui.Row(c.Key("header")).Padding(8, 18).AlignItems(ui.Center).Gap(10).Children(func() {
+		ui.Row(c.Key("brand")).Grow(1).MinWidth(0).Gap(9).AlignItems(ui.Center).Children(func() {
+			ui.Box(c).Size(30, 30).Shrink(0).Radius(10).Background(p.accent).
+				AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+				ui.Icon(c, iconNote).Size(17, 17).TextColor(p.onAccent)
+			})
+			androidText(c, "MyGo Music", p.text, 19).FontWeight(700)
+		})
+		source := ui.ButtonBase(c.Key(androidSource)).MinHeight(44).MinWidth(0).Padding(8, 10).
+			Radius(12).Gap(8).AlignItems(ui.Center).Background(p.sidebar).Label(a.library.name())
+		bind(source, androidSource).OnClick(openSources).Children(func() {
+			androidText(c, a.library.name(), p.text, 13).FontWeight(600)
+			ui.Icon(c, iconDown).Size(14, 14).Shrink(0).TextColor(p.muted)
+		})
+		if canBack {
+			button := iconButton(c.Key(androidBack), iconBack, 20, p.text, T("Back")).Size(44, 44).Shrink(0)
+			bind(button, androidBack).OnClick(back)
+		}
+	})
+}
+
+func (a *app) androidNavigation(c *ui.Context, bind func(ui.Element, string) ui.Element, navigate func(pageKind), wide bool) {
+	p := a.pal
+	for _, item := range []struct {
+		page  pageKind
+		icon  *ui.SVG
+		label string
+	}{
+		{pageHome, iconHome, T("Home")},
+		{pageSearch, iconSearch, T("Search")},
+		{pageMobileLibrary, iconPlaylist, T("Library")},
+		{pagePlugins, iconPlug, T("Plugins")},
+	} {
+		if item.page == pageSearch && !a.can("search") {
 			continue
 		}
-		key := "section:" + strconv.Itoa(i) + ":"
-		if section.Title != "" {
-			androidText(c.Key(key+"heading"), section.Title, p.text, 17).FontWeight(600).Margin(6, 0, 0, 0)
+		active := a.route.page == item.page ||
+			item.page == pageMobileLibrary && (a.route.page == pagePlaylist || a.route.page == pageLiked || a.route.page == pageSavedAlbums)
+		id := "nav:" + strconv.Itoa(int(item.page))
+		b := ui.ButtonBase(c.Key(id)).MinHeight(46).Radius(11).Label(item.label).AlignItems(ui.Center)
+		if wide {
+			b.Padding(4, 12).Gap(10)
+		} else {
+			b.Column().Grow(1).MinWidth(0).Gap(3).Padding(5, 2).Justify(ui.Center)
 		}
-		a.androidTracks(c, key+"track:", section.Tracks, bind)
-		for j, station := range section.Stations {
-			id := key + "station:" + strconv.Itoa(j)
-			bind(androidButton(c.Key(id), p, station.Name), id).OnClick(func() { a.playStation(lib, &station) })
+		color := p.muted
+		if active {
+			color = p.accent
+			b.Background(p.accent.Alpha(0.10).Over(p.bg))
+		} else if b.Hovered() || b.Pressed() {
+			b.Background(p.hover.Over(p.sidebar))
 		}
-		for j, link := range section.Links {
-			id := key + "link:" + strconv.Itoa(j)
-			bind(androidButton(c.Key(id), p, link.Title), id).OnClick(func() { open(link.Page) })
-		}
-		if section.MorePage != "" {
-			id := key + "more"
-			bind(androidButton(c.Key(id), p, T("More")), id).OnClick(func() { open(section.MorePage) })
-		}
+		bind(b, id).OnClick(func() { navigate(item.page) }).Children(func() {
+			ui.Icon(c, item.icon).Size(19, 19).TextColor(color).Shrink(0)
+			androidText(c, item.label, color, 12).FontWeight(600)
+		})
 	}
 }
 
-func (a *app) androidTracks(c *ui.Context, prefix string, tracks []music.Track, bind func(ui.Element, string) ui.Element) {
+func (a *app) androidRail(c *ui.Context, bind func(ui.Element, string) ui.Element, navigate func(pageKind)) {
 	p := a.pal
-	current := a.pl.Current()
-	for i, track := range tracks {
-		id := prefix + strconv.Itoa(i)
-		row := ui.ButtonBase(c.Key(id)).Column().AlignItems(ui.Start).Gap(3).Padding(10, 12).
-			MinHeight(52).Radius(8).Background(p.sidebar).Label(track.Name).Disabled(track.Unavailable)
-		if row.Hovered() || row.Pressed() {
-			row.Background(p.press.Over(p.sidebar))
-		}
-		if !track.Unavailable {
-			bind(row, id).OnClick(func() { a.pl.PlayTrack(tracks, i) })
-		}
-		if sameTrack(current, &track) {
-			row.Background(p.accent.Alpha(0.16).Over(p.sidebar))
-		}
-		row.Children(func() {
-			androidText(c, track.Name, p.text, 16).FontWeight(600)
-			if who := track.ArtistNames(); who != "" {
-				androidText(c, who, p.muted, 14)
+	bg := ui.Hex("#edf5f7")
+	if p.dark {
+		bg = p.sidebar
+	}
+	ui.Scroll(c.Key("rail")).Width(196).Shrink(0).Padding(12, 10).Gap(5).Background(bg).
+		Children(func() {
+			a.androidNavigation(c, bind, navigate, true)
+			if len(a.mine) == 0 {
+				return
+			}
+			androidText(c, T("My Playlists"), p.muted, 12).Margin(12, 10, 3, 0).FontWeight(600)
+			for i, pl := range a.mine {
+				id := "rail:playlist:" + strconv.Itoa(i)
+				b := ui.ButtonBase(c.Key(id)).MinHeight(44).Gap(9).Padding(5, 10).
+					Radius(9).AlignItems(ui.Center).Label(pl.Name)
+				if a.route.page == pagePlaylist && a.route.id == pl.ID || b.Hovered() {
+					b.Background(p.press.Over(bg))
+				}
+				bind(b, id).OnClick(func() { a.open(route{page: pagePlaylist, src: a.id, id: pl.ID}) }).
+					Children(func() {
+						ui.Icon(c, iconPlaylist).Size(15, 15).TextColor(p.muted).Shrink(0)
+						androidText(c, pl.Name, p.text, 13).FontWeight(500)
+					})
 			}
 		})
+}
+
+func (a *app) androidMain(c *ui.Context, bind func(ui.Element, string) ui.Element, state *androidFocus, submit, openSources func(), wide bool) {
+	p := a.pal
+	padding := float32(18)
+	if wide {
+		padding = 26
 	}
+	ui.Column(c.Key("content")).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
+		if a.can("search") {
+			ui.Row(c.Key("search-bar")).Padding(12, padding, 8, padding).Gap(9).AlignItems(ui.Center).Children(func() {
+				field := ui.TextInput(c.Key(androidQuery), &a.query).Label(T("Search")).Placeholder(T("Search")).
+					Grow(1).MinWidth(0).MinHeight(44).FontSize(15).Radius(12).
+					Keyboard(ui.KeyboardSearch).ReturnKey(ui.ReturnSearch)
+				bind(field, androidQuery).OnSubmit(submit)
+				button := ui.ButtonBase(c.Key(androidSearch)).Size(46, 44).Shrink(0).Radius(12).
+					Background(p.accent).AlignItems(ui.Center).Justify(ui.Center).Label(T("Search"))
+				bind(button, androidSearch).OnClick(submit).Children(func() {
+					ui.Icon(c, iconSearch).Size(19, 19).TextColor(p.onAccent)
+				})
+			})
+		}
+		r := a.route
+		ui.Scroll(c.Key(r)).Grow(1).MinHeight(0).Gap(12).Padding(10, padding, 18, padding).Children(func() {
+			a.androidPage(c, bind, state, openSources, r)
+		})
+	})
+}
+
+func (a *app) androidPage(c *ui.Context, bind func(ui.Element, string) ui.Element, state *androidFocus, openSources func(), r route) {
+	p, lib := a.pal, a.library
+	switch r.page {
+	case pageHome:
+		switch {
+		case lib.home != nil:
+			a.androidBrowse(c, lib, lib.home, bind, state)
+		case lib.homeLoading:
+			androidText(c, T("Loading…"), p.muted, 15)
+		case lib.homeErr != "":
+			ui.Text(c, lib.homeErr).TextColor(p.text)
+			bind(androidButton(c.Key(androidMore), p, T("Retry")), androidMore).OnClick(func() { a.loadHome(lib) })
+		case lib.id == local.ID && len(lib.recent) == 0:
+			ui.Column(c.Key("empty")).Padding(22).Gap(12).Radius(18).Background(p.sidebar).Children(func() {
+				ui.Icon(c, iconNote).Size(27, 27).TextColor(p.accent)
+				androidText(c, T("Local Files"), p.text, 23).FontWeight(700)
+				ui.Text(c, T("Choose a music source to find songs.")).FontSize(14).TextColor(p.muted)
+				bind(androidButton(c.Key("browse-sources"), p, T("Music sources")), "browse-sources").OnClick(openSources)
+			})
+		default:
+			a.androidTracks(c, "recent:", lib.recent, bind)
+		}
+	case pageBrowse:
+		if d := lib.browses[r.id]; d != nil {
+			switch {
+			case d.page != nil:
+				a.androidBrowse(c, lib, d.page, bind, state)
+			case d.loading:
+				androidText(c, T("Loading…"), p.muted, 15)
+			case d.err != "":
+				ui.Text(c, d.err).TextColor(p.text)
+				bind(androidButton(c.Key(androidMore), p, T("Retry")), androidMore).OnClick(func() { a.loadBrowse(lib, r.id, true) })
+			}
+		}
+	case pageSearch:
+		a.androidResults(c, lib, r, bind, state)
+	case pageMobileLibrary:
+		a.androidLibrary(c, lib, bind)
+	case pagePlaylist:
+		a.androidPlaylist(c, lib, r.id, bind)
+	case pageAlbum:
+		a.androidAlbum(c, lib, r.id, bind)
+	case pageArtist:
+		a.androidArtist(c, lib, r.id, bind)
+	case pageShow:
+		a.androidShow(c, lib, r.id, bind)
+	case pageLiked:
+		a.androidLiked(c, lib, bind)
+	case pageSavedAlbums:
+		a.androidSavedAlbums(c, lib, bind)
+	}
+}
+
+func (a *app) androidResults(c *ui.Context, lib *library, r route, bind func(ui.Element, string) ui.Element, state *androidFocus) {
+	data := lib.searches[r]
+	if data == nil {
+		return
+	}
+	p := a.pal
+	androidText(c, T("Songs"), p.text, 22).FontWeight(700)
+	tracks := data.res.Tracks
+	a.androidTracks(c, "track:", tracks, bind)
+	switch {
+	case data.page.loading:
+		androidText(c, T("Loading…"), p.muted, 15)
+	case data.page.err != "":
+		ui.Text(c, data.page.err).TextColor(p.text)
+		bind(androidButton(c.Key(androidMore), p, T("Retry")), androidMore).OnClick(func() {
+			state.wanted = androidSearch
+			a.moreResults(lib, r, data)
+		})
+	case data.page.loaded && len(tracks) == 0:
+		androidText(c, T("Nothing found"), p.muted, 15)
+	case data.page.more:
+		bind(androidButton(c.Key(androidMore), p, T("More")), androidMore).OnClick(func() {
+			state.wanted = androidSearch
+			if len(tracks) > 0 && !tracks[len(tracks)-1].Unavailable {
+				state.wanted = "track:" + strconv.Itoa(len(tracks)-1)
+			}
+			a.moreResults(lib, r, data)
+		})
+	}
+}
+
+func (a *app) androidSources(c *ui.Context, bind func(ui.Element, string) ui.Element, state *androidFocus, wide bool) {
+	p := a.pal
+	columns := 2
+	if wide {
+		columns = androidTVSourceColumns
+	}
+	ui.Scroll(c.Key("sources")).Grow(1).MinHeight(0).Gap(12).Padding(18).Children(func() {
+		androidText(c, T("Music sources"), p.text, 24).FontWeight(700)
+		for i := 0; i < len(a.libs); i += columns {
+			ui.Row(c.Key(i)).Gap(9).Children(func() {
+				for _, lib := range a.libs[i:min(i+columns, len(a.libs))] {
+					id := "source:" + lib.id
+					b := ui.ButtonBase(c.Key(id)).Grow(1).MinWidth(0).MinHeight(60).
+						Background(p.sidebar).Radius(13).Padding(7).AlignItems(ui.Center).Gap(7).Label(lib.name())
+					if lib == a.library {
+						b.Background(p.accent.Alpha(0.10).Over(p.sidebar))
+					}
+					bind(b, id).OnClick(func() {
+						if lib == a.library && a.route.page == pagePlugins {
+							a.open(route{page: pageHome, src: lib.id})
+						} else {
+							a.switchSource(lib.id)
+						}
+						state.choosingSource = false
+						state.wanted = androidSource
+					}).Children(func() {
+						if lib.id == local.ID {
+							ui.Box(c).Size(28, 28).Shrink(0).Radius(8).Background(p.bg).
+								AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+								ui.Icon(c, iconFolder).Size(17, 17).TextColor(p.muted)
+							})
+						} else {
+							a.pluginTile(c, lib)
+						}
+						androidText(c, lib.name(), p.text, 13).FontWeight(600)
+					})
+				}
+			})
+		}
+		if a.mobileSourcesInstalling {
+			androidText(c, T("Installing default sources…"), p.muted, 14)
+		} else if a.mobileSourceFailures > 0 {
+			ui.Text(c, T("Some default sources could not be installed.")).FontSize(14).TextColor(p.muted)
+			bind(androidButton(c.Key("source-retry"), p, T("Retry")), "source-retry").OnClick(a.installPlatformSources)
+		}
+		bind(androidButton(c.Key(androidRepo), p, T("Install from GitHub")), androidRepo).OnClick(a.askForRepo)
+	})
+}
+
+func (a *app) androidOpenBrowse(lib *library, page string, state *androidFocus) {
+	state.wanted = androidSource
+	a.open(route{page: pageBrowse, src: lib.id, id: page})
 }
 
 func androidFocusTarget(order []string, current string, delta int) string {
@@ -274,46 +431,17 @@ func androidFocusTarget(order []string, current string, delta int) string {
 }
 
 func androidButton(c *ui.Context, p palette, label string) ui.Element {
-	b := ui.ButtonBase(c).MinHeight(48).Padding(9, 14).Radius(8).
+	b := ui.ButtonBase(c).MinHeight(44).Padding(7, 14).Radius(11).
 		AlignItems(ui.Center).Justify(ui.Center).Background(p.sidebar).Label(label)
 	if b.Hovered() || b.Pressed() {
 		b.Background(p.press.Over(p.sidebar))
 	}
 	b.Children(func() {
-		androidText(c, label, p.text, 16).FontWeight(600)
+		androidText(c, label, p.text, 14).FontWeight(600)
 	})
 	return b
 }
 
 func androidText(c *ui.Context, label string, color ui.Color, size float32) ui.Element {
 	return ui.Text(c, label).SingleLine().Shrink(1).MinWidth(0).FontSize(size).TextColor(color)
-}
-
-func (a *app) androidPlayer(c *ui.Context, bind func(ui.Element, string) ui.Element) {
-	p := a.pal
-	track := a.pl.Current()
-	if track == nil {
-		return
-	}
-	ui.Row(c.Key("player")).Gap(10).AlignItems(ui.Center).Children(func() {
-		label := T("Play")
-		if a.pl.Playing() {
-			label = T("Pause")
-		}
-		bind(androidButton(c.Key(androidPlay), p, label), androidPlay).OnClick(a.pl.TogglePlay)
-		ui.Column(c.Key("track")).Grow(1).MinWidth(0).Gap(3).Children(func() {
-			androidText(c, track.Name, p.text, 16).FontWeight(600)
-			detail := track.ArtistNames()
-			if a.pl.Loading() {
-				detail = T("Loading…")
-			}
-			if detail != "" {
-				androidText(c, detail, p.muted, 14)
-			}
-		})
-		if a.pl.Ready() && a.pl.Duration() > 0 {
-			androidText(c, clock(a.pl.Position())+" / "+clock(a.pl.Duration()), p.muted, 14)
-			a.tickTimes(c)
-		}
-	})
 }

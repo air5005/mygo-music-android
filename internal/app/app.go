@@ -35,6 +35,7 @@ const (
 	pageBrowse
 	pageSection
 	pagePlugins // the plugins others made, of no source
+	pageMobileLibrary
 )
 
 type route struct {
@@ -54,6 +55,9 @@ type route struct {
 // app is the state both windows show. Everything in it is read and changed
 // on the main thread: by the views, and by goroutines through post.
 type app struct {
+	mobileSourcesInstalling bool
+	mobileSourceFailures    int
+
 	win   *mygo.Window
 	notch *notch
 	tray  *mygo.Tray // the icon in the menu bar or notification area, while it shows

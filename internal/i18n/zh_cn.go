@@ -386,4 +386,10 @@ var zhCN = map[string]string{
 	"an hour ago":                                                   "1 小时前",
 	"just now":                                                      "刚刚",
 	"yesterday":                                                     "昨天",
+
+	"Library":                                      "曲库",
+	"Music sources":                                "音源",
+	"Choose a music source to find songs.":         "选择在线音源后搜索歌曲。",
+	"Installing default sources…":                  "正在安装预设音源…",
+	"Some default sources could not be installed.": "部分预设音源安装失败。",
 }

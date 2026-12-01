@@ -203,10 +203,47 @@ index 805835f..dd7e344 100644
  See [Building and publishing for phones](mobile/building.md).
  
 diff --git a/internal/mobile/android/mygo/src/main/java/dev/mygo/SurfaceWindow.kt b/internal/mobile/android/mygo/src/main/java/dev/mygo/SurfaceWindow.kt
-index 47f81c4..5b8317b 100644
+index 47f81c4..aae9f7f 100644
 --- a/internal/mobile/android/mygo/src/main/java/dev/mygo/SurfaceWindow.kt
 +++ b/internal/mobile/android/mygo/src/main/java/dev/mygo/SurfaceWindow.kt
-@@ -762,6 +762,7 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
+@@ -1,6 +1,8 @@
+ package dev.mygo
+ 
+ import android.content.Context
++import android.content.pm.PackageManager
++import android.content.res.Configuration
+ import android.graphics.Rect
+ import android.os.Bundle
+ import android.text.InputType
+@@ -320,6 +322,7 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
+             native = MyGoNative.nativeWindow(h.surface)
+             val hz = display?.supportedModes?.maxOfOrNull { it.refreshRate }?.toDouble() ?: display?.refreshRate?.toDouble() ?: 60.0
+             Go.send(Event.surfaceChanged(wid, native, width / density, height / density, density, hz))
++            focusForTv()
+         }
+ 
+         override fun surfaceChanged(h: SurfaceHolder, format: Int, w: Int, ht: Int) {
+@@ -328,6 +331,19 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
+             requestFrame()
+         }
+ 
++        override fun onWindowFocusChanged(focused: Boolean) {
++            super.onWindowFocusChanged(focused)
++            if (focused) focusForTv()
++        }
++
++        // Go controls have their own focus, but the remote's keys first need
++        // an Android view to receive them. Leave native controls with focus alone.
++        private fun focusForTv() {
++            val mode = resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK
++            val tv = mode == Configuration.UI_MODE_TYPE_TELEVISION || context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
++            if (tv && isShown && !HostImpl.root.hasFocus() && HostImpl.front() === this@SurfaceWindow) requestFocus()
++        }
++
+         /** Asks the display for its fastest refresh, which Choreographer then gives. */
+         private fun preferFastest(h: SurfaceHolder) {
+             if (android.os.Build.VERSION.SDK_INT < 30) return
+@@ -762,6 +778,7 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
  
      companion object {
          private val keyNames = mapOf(

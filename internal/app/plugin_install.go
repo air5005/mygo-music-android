@@ -536,7 +536,7 @@ func (a *app) installMenu(c *ui.Context, p palette) {
 
 // installDialog asks for a repository to install from, and what's asked about a
 // plugin on its way, before it's in. Put away, it forgets the plugin.
-func (a *app) installDialog(c *ui.Context, p palette) {
+func (a *app) installDialog(c *ui.Context, p palette, remote bool) {
 	in := &a.installer
 	if !in.open && in.pending != nil {
 		a.cancelInstall()
@@ -546,9 +546,13 @@ func (a *app) installDialog(c *ui.Context, p palette) {
 	}
 	ui.DialogBase(c.Key("install-plugin-dialog"), &in.open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.35))
-		panel.Width(380).Padding(24).Radius(18).Gap(10).
+		w, _ := c.Size()
+		panel.Width(min(380, w-24)).Padding(24).Radius(18).Gap(10).
 			Background(p.bg).Border(1, p.hairline).Shadow(0, 24, 60, -12, ui.RGBA(0, 0, 0, 0.4)).
 			Transition(ui.ElementTransition{Animation: &ui.Snappy, Enter: &ui.Motion{Scale: 0.94}, Exit: &ui.Motion{Scale: 0.96}})
+		if remote {
+			panel.FocusGroup(ui.Horizontal | ui.Vertical)
+		}
 		buttons := func(action string, disabled bool, label string, do func()) {
 			ui.Row(c).Gap(10).Justify(ui.End).Margin(8, 0, 0, 0).Children(func() {
 				if pillButton(c.Key("cancel"), nil, T("Cancel"), p.hover.Over(p.bg), p.text).Clicked() {

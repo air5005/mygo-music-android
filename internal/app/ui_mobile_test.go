@@ -76,7 +76,7 @@ func TestAndroidRemoteSourceAndBrowse(t *testing.T) {
 	tt := ui.NewTester(a.androidView, 960, 540)
 	tt.Frame()
 	tt.Key(0, ui.KeyEnter)
-	tt.Key(0, ui.KeyDown)
+	tt.Key(0, ui.KeyRight)
 	tt.Key(0, ui.KeyEnter)
 	if a.library != lib {
 		t.Fatalf("remote selected %s", a.id)
@@ -94,5 +94,35 @@ func TestAndroidRemoteSourceAndBrowse(t *testing.T) {
 	tt.Key(0, ui.KeyEnter)
 	if tr := a.pl.Current(); tr == nil || tr.ID != "station-1" {
 		t.Fatalf("Enter selected %+v", tr)
+	}
+}
+
+// A phone playlist opened from the library can start a track and return to the library.
+func TestAndroidMobileLibraryNavigation(t *testing.T) {
+	a := newTestApp()
+	tracks := framesTracks(a)
+	pl := &music.Playlist{ID: "mix", Name: "Evening Walks", ImageURL: tracks[0].Album.ImageURL, Tracks: tracks}
+	a.mine = []music.Playlist{*pl}
+	a.playlists[pl.ID] = pl
+	tt := ui.NewTester(a.androidView, 390, 844)
+	tt.Frame()
+	if err := tt.Click("Library"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click(pl.Name); err != nil {
+		t.Fatal(err)
+	}
+	if a.route.page != pagePlaylist || a.route.id != pl.ID {
+		t.Fatalf("opened %+v", a.route)
+	}
+	if err := tt.Click(tracks[0].Name); err != nil {
+		t.Fatal(err)
+	}
+	if current := a.pl.Current(); current == nil || current.ID != tracks[0].ID {
+		t.Fatalf("selected %+v", current)
+	}
+	tt.Key(0, ui.KeyBack)
+	if a.route.page == pagePlaylist {
+		t.Fatal("back left the playlist open")
 	}
 }
