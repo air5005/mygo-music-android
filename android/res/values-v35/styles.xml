@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="MyGoTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#151623</item>
+        <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
+    </style>
+</resources>

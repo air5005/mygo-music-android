@@ -1,0 +1,51 @@
+package local
+
+import (
+	"encoding/json"
+	"os"
+	"testing"
+
+	"mygo-music/internal/lyrics"
+)
+
+func TestRecordRustLocalBaseline(t *testing.T) {
+	type fileCase struct {
+		Path string `json:"path"`
+		Title string `json:"title"`
+		Artist string `json:"artist"`
+	}
+	type line struct {
+		At int64 `json:"atMs"`
+		End int64 `json:"endMs"`
+		Text string `json:"text"`
+		Translation string `json:"translation"`
+	}
+	type lyricCase struct {
+		LRC string `json:"lrc"`
+		Translation string `json:"translation"`
+		Lines []line `json:"lines"`
+	}
+	fixture := struct {
+		Filenames []fileCase `json:"filenames"`
+		Lyrics []lyricCase `json:"lyrics"`
+	}{}
+	for _, path := range []string{"The Band - The Song - Live.mp3", "01 - Intro.MP3", "Plain.mp3", "歌手 - 随风.wav", "１.２ - Prelude.ogg", "Band - .aac", "  空白  .flac"} {
+		title, artist := nameOfFile(path)
+		fixture.Filenames = append(fixture.Filenames, fileCase{path, title, artist})
+	}
+	for _, pair := range [][2]string{
+		{"[00:01.000] 作词 : 某人\n[00:30.54]故事的小黄花\n[00:34.165][01:10.1]从出生那年就飘着\n[00:40.00]\n", "[00:30.54]The little yellow flower\n"},
+		{"[00:03.1] Later \r\n[00:01:25] First\r\n[by:Artist]\n[00:01.25]Tied Second\n[00:60.0009]Another minute", "[00:00.100]Translate first\n[00:01.000]Ignore second\n[00:58.500]Too far"},
+		{"No time\n[00:01.9] \n[00:02.0]", "[00:01.0]Unpaired translation"},
+		{"你好 [01:2.30][01:2.300]  两次  \n[001:2]Earliest\n[01:3]One [A]", "[01:3]One translated"},
+	} {
+		item := lyricCase{pair[0], pair[1], []line{}}
+		for _, got := range lyrics.Build(pair[0], pair[1]) {
+			item.Lines = append(item.Lines, line{got.At.Milliseconds(), got.End.Milliseconds(), got.Text, got.Translation})
+		}
+		fixture.Lyrics = append(fixture.Lyrics, item)
+	}
+	b, err := json.MarshalIndent(fixture, "", "  ")
+	if err != nil { t.Fatal(err) }
+	if err := os.WriteFile(os.Getenv("MYGO_RUST_BASELINE_PATH"), append(b, '\n'), 0644); err != nil { t.Fatal(err) }
+}

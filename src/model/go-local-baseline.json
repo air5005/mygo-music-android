@@ -1,0 +1,136 @@
+{
+  "filenames": [
+    {
+      "path": "The Band - The Song - Live.mp3",
+      "title": "The Song - Live",
+      "artist": "The Band"
+    },
+    {
+      "path": "01 - Intro.MP3",
+      "title": "01 - Intro",
+      "artist": ""
+    },
+    {
+      "path": "Plain.mp3",
+      "title": "Plain",
+      "artist": ""
+    },
+    {
+      "path": "歌手 - 随风.wav",
+      "title": "随风",
+      "artist": "歌手"
+    },
+    {
+      "path": "１.２ - Prelude.ogg",
+      "title": "１.２ - Prelude",
+      "artist": ""
+    },
+    {
+      "path": "Band - .aac",
+      "title": "Band - ",
+      "artist": ""
+    },
+    {
+      "path": "  空白  .flac",
+      "title": "  空白  ",
+      "artist": ""
+    }
+  ],
+  "lyrics": [
+    {
+      "lrc": "[00:01.000] 作词 : 某人\n[00:30.54]故事的小黄花\n[00:34.165][01:10.1]从出生那年就飘着\n[00:40.00]\n",
+      "translation": "[00:30.54]The little yellow flower\n",
+      "lines": [
+        {
+          "atMs": 1000,
+          "endMs": 7000,
+          "text": "作词 : 某人",
+          "translation": ""
+        },
+        {
+          "atMs": 30540,
+          "endMs": 34165,
+          "text": "故事的小黄花",
+          "translation": "The little yellow flower"
+        },
+        {
+          "atMs": 34165,
+          "endMs": 40165,
+          "text": "从出生那年就飘着",
+          "translation": ""
+        },
+        {
+          "atMs": 70100,
+          "endMs": 76100,
+          "text": "从出生那年就飘着",
+          "translation": ""
+        }
+      ]
+    },
+    {
+      "lrc": "[00:03.1] Later \r\n[00:01:25] First\r\n[by:Artist]\n[00:01.25]Tied Second\n[00:60.0009]Another minute",
+      "translation": "[00:00.100]Translate first\n[00:01.000]Ignore second\n[00:58.500]Too far",
+      "lines": [
+        {
+          "atMs": 1250,
+          "endMs": 1250,
+          "text": "First",
+          "translation": "Translate first"
+        },
+        {
+          "atMs": 1250,
+          "endMs": 3100,
+          "text": "Tied Second",
+          "translation": ""
+        },
+        {
+          "atMs": 3100,
+          "endMs": 9100,
+          "text": "Later",
+          "translation": ""
+        },
+        {
+          "atMs": 60000,
+          "endMs": 66000,
+          "text": "Another minute",
+          "translation": ""
+        }
+      ]
+    },
+    {
+      "lrc": "No time\n[00:01.9] \n[00:02.0]",
+      "translation": "[00:01.0]Unpaired translation",
+      "lines": []
+    },
+    {
+      "lrc": "你好 [01:2.30][01:2.300]  两次  \n[001:2]Earliest\n[01:3]One [A]",
+      "translation": "[01:3]One translated",
+      "lines": [
+        {
+          "atMs": 62000,
+          "endMs": 62300,
+          "text": "Earliest",
+          "translation": ""
+        },
+        {
+          "atMs": 62300,
+          "endMs": 62300,
+          "text": "两次",
+          "translation": ""
+        },
+        {
+          "atMs": 62300,
+          "endMs": 63000,
+          "text": "两次",
+          "translation": ""
+        },
+        {
+          "atMs": 63000,
+          "endMs": 69000,
+          "text": "One [A]",
+          "translation": "One translated"
+        }
+      ]
+    }
+  ]
+}
