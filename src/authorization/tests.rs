@@ -12,6 +12,145 @@ const FRESH_TICKET: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccc
 const OTP_ID: &str = "synthetic_login_q3dusYgA";
 const BODY: &[u8] = b"synthetic private update";
 
+#[cfg(target_os = "windows")]
+#[test]
+fn installation_approval_survives_restart_and_persists_explicit_revocation() {
+    use crate::platform::Platform;
+
+    let directory = tempfile::tempdir().unwrap();
+    let vault = InstallationVault::new(Platform::default(), directory.path().to_owned());
+    let mut installation = vault.load_or_create().unwrap();
+    assert_eq!(installation.status(), InstallationStatus::Unregistered);
+    let credential = installation.credential().to_owned();
+    let (client, worker) = service(4, move |step, _, request, body| {
+        assert!(request.starts_with("POST /api/apps/mygo-music-rust/installation "));
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains(&format!("authorization: bearer {credential}"))
+        );
+        assert_eq!(
+            body,
+            json!({"device_name":"Fixture PC","device_type":"desktop","build":3})
+        );
+        if step == 2 {
+            let mut unavailable = ResponseFixture::json(json!({"error":"temporarily_unavailable"}));
+            unavailable.status = "503 Service Unavailable";
+            return unavailable;
+        }
+        let status = ["pending", "approved", "approved", "revoked"][step];
+        ResponseFixture::json(json!({"id":"0123456789abcdef01234567","status":status}))
+    });
+    assert_eq!(
+        vault
+            .refresh(&client, &mut installation, "Fixture PC", "desktop", 3)
+            .unwrap(),
+        InstallationStatus::Pending
+    );
+    let mut installation = vault.load_or_create().unwrap();
+    assert_eq!(installation.status(), InstallationStatus::Pending);
+    assert_eq!(
+        vault
+            .refresh(&client, &mut installation, "Fixture PC", "desktop", 3)
+            .unwrap(),
+        InstallationStatus::Approved
+    );
+    let mut installation = vault.load_or_create().unwrap();
+    assert_eq!(installation.status(), InstallationStatus::Approved);
+    assert_eq!(installation.id(), Some("0123456789abcdef01234567"));
+    let stored = std::fs::read(directory.path().join("licenses/installation.v1.enc")).unwrap();
+    assert!(
+        !stored
+            .windows(64)
+            .any(|window| window == installation.credential().as_bytes())
+    );
+    assert!(!format!("{installation:?}").contains(installation.credential()));
+    assert!(
+        vault
+            .refresh(&client, &mut installation, "Fixture PC", "desktop", 3)
+            .is_err()
+    );
+    assert_eq!(installation.status(), InstallationStatus::Approved);
+    assert_eq!(
+        vault.load_or_create().unwrap().status(),
+        InstallationStatus::Approved
+    );
+    assert_eq!(
+        vault
+            .refresh(&client, &mut installation, "Fixture PC", "desktop", 3)
+            .unwrap(),
+        InstallationStatus::Revoked
+    );
+    assert_eq!(
+        vault.load_or_create().unwrap().status(),
+        InstallationStatus::Revoked
+    );
+    worker.join().unwrap();
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn approved_installation_rechecks_and_downloads_using_only_its_device_credential() {
+    use crate::platform::Platform;
+
+    let directory = tempfile::tempdir().unwrap();
+    let vault = InstallationVault::new(Platform::default(), directory.path().to_owned());
+    let mut installation = vault.load_or_create().unwrap();
+    let credential = installation.credential().to_owned();
+    let (client, worker) = service(4, move |step, origin, request, body| {
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains(&format!("authorization: bearer {credential}"))
+        );
+        match step {
+            0 => {
+                ResponseFixture::json(json!({"id":"0123456789abcdef01234567","status":"approved"}))
+            }
+            1 | 2 => {
+                assert!(
+                    request.starts_with("POST /api/apps/mygo-music-rust/installation/updates ")
+                );
+                assert_eq!(body, json!({"current_build":5}));
+                let ticket = if step == 1 {
+                    FIRST_TICKET
+                } else {
+                    FRESH_TICKET
+                };
+                let mut reply = decision(origin, ticket);
+                reply["download_url"] = json!(format!(
+                    "{origin}api/apps/mygo-music-rust/installation/downloads/release-6?ticket={ticket}"
+                ));
+                reply["release"]["sha256"] = json!(format!("{:x}", Sha256::digest(BODY)));
+                ResponseFixture::json(reply)
+            }
+            3 => {
+                assert!(request.starts_with(&format!("GET /api/apps/mygo-music-rust/installation/downloads/release-6?ticket={FRESH_TICKET} ")));
+                ResponseFixture::binary(vec![])
+            }
+            _ => unreachable!(),
+        }
+    });
+    assert!(client.check_installation_update(&installation, 5).is_err());
+    vault
+        .refresh(&client, &mut installation, "Fixture PC", "desktop", 5)
+        .unwrap();
+    let offer = client.check_installation_update(&installation, 5).unwrap();
+    let download = client
+        .download_installation_update(
+            &installation,
+            5,
+            offer.release.as_ref().unwrap(),
+            directory.path(),
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+    assert!(download.server_digest_verified);
+    assert_eq!(std::fs::read(download.file.path()).unwrap(), BODY);
+    worker.join().unwrap();
+}
+
 #[test]
 fn account_and_private_release_wire_contract_rechecks_and_verifies_digest() {
     let (client, worker) = service(7, |index, origin, request, body| {
@@ -109,6 +248,42 @@ fn account_and_private_release_wire_contract_rechecks_and_verifies_digest() {
     worker.join().unwrap();
 }
 
+#[cfg(target_os = "windows")]
+#[test]
+fn jamendo_relay_sends_only_the_installation_credential_and_accepts_a_large_playlist() {
+    let directory = tempfile::tempdir().unwrap();
+    let vault = InstallationVault::new(
+        crate::platform::Platform::default(),
+        directory.path().into(),
+    );
+    let mut installation = vault.load_or_create().unwrap();
+    let credential = installation.credential().to_owned();
+    let input = json!({"operation":"playlist","id":"123"});
+    let expected = input.clone();
+    let (client, worker) = service(2, move |step, _, request, body| {
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains(&format!("authorization: bearer {credential}"))
+        );
+        if step == 0 {
+            return ResponseFixture::json(
+                json!({"id":"0123456789abcdef01234567","status":"approved"}),
+            );
+        }
+        assert!(request.starts_with("POST /api/apps/mygo-music-rust/installation/jamendo "));
+        assert_eq!(body, expected);
+        ResponseFixture::json(json!({"results": ["a".repeat(260 * 1024)]}))
+    });
+    assert!(client.query_jamendo(&installation, input.clone()).is_err());
+    vault
+        .refresh(&client, &mut installation, "Fixture PC", "desktop", 14)
+        .unwrap();
+    let result = client.query_jamendo(&installation, input).unwrap();
+    assert_eq!(result["results"][0].as_str().unwrap().len(), 260 * 1024);
+    worker.join().unwrap();
+}
+
 #[test]
 fn legacy_download_uses_exact_tls_payload_length_and_a_local_digest() {
     let (client, worker) = service(2, |index, origin, request, _| {
@@ -181,8 +356,10 @@ fn refuses_off_origin_paths_changed_release_redirects_and_bad_digest() {
         ),
         format!("https://user@auth.example.invalid/api/downloads/release-6?ticket={FRESH_TICKET}"),
     ] {
-        assert!(ticket_url(&origin, "release-6", &invalid).is_err());
+        assert!(ticket_url(&origin, ACCOUNT_DOWNLOADS, "release-6", &invalid).is_err());
     }
+    let account_url = format!("{origin}api/downloads/release-6?ticket={FRESH_TICKET}");
+    assert!(ticket_url(&origin, INSTALLATION_DOWNLOADS, "release-6", &account_url).is_err());
     let dir = tempfile::tempdir().unwrap();
     let (client, worker) = service(1, |_, origin, _, _| {
         let mut changed = decision(origin, FRESH_TICKET);

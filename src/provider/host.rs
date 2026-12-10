@@ -2,13 +2,14 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     fs,
+    future::Future,
     io::Read,
-    path::PathBuf,
     rc::Rc,
     sync::{
         Mutex,
         mpsc::{self, Sender},
     },
+    task::{Context as TaskContext, Poll, Waker},
     thread,
     time::{Duration, Instant},
 };
@@ -17,6 +18,7 @@ use aes::cipher::{BlockEncrypt, KeyInit};
 use boa_engine::{
     Context, JsArgs, JsError, JsNativeError, JsResult, JsValue, Module, NativeFunction, Source,
     class::Class,
+    job::{JobExecutor, SimpleJobExecutor},
     js_string,
     module::IdleModuleLoader,
     object::{
@@ -29,7 +31,10 @@ use boa_engine::{
 };
 use boa_runtime::{
     console::NullLogger,
-    extensions::{ConsoleExtension, FetchExtension},
+    extensions::{
+        AbortControllerExtension, Base64Extension, ConsoleExtension, EncodingExtension,
+        FetchExtension, RuntimeExtension, TimeoutExtension,
+    },
     fetch::{ErrorFetcher, headers::JsHeaders, response::JsResponse},
 };
 use reqwest::{
@@ -41,10 +46,12 @@ use reqwest::{
 use serde_json::Value;
 
 use super::{
-    Provider, Settings, Storage, allows, display, read_optional, search_params, write_json,
+    LoginInteraction, LoginPrompt, Provider, Settings, Storage, allows, display, read_optional,
+    search_params,
 };
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 // Some bundled online sources contain deeply nested generated JavaScript.
 const ENGINE_STACK_BYTES: usize = 16 * 1024 * 1024;
 const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
@@ -53,13 +60,14 @@ static SCANNING: Mutex<()> = Mutex::new(());
 
 #[derive(Clone)]
 struct State {
-    path: PathBuf,
+    provider: Provider,
     settings: Settings,
     storage: Rc<RefCell<Storage>>,
     translations: BTreeMap<String, String>,
     permissions: Vec<String>,
     deadline: Instant,
     http: Option<Client>,
+    interaction: Option<LoginInteraction>,
 }
 
 pub(super) fn exports(provider: &Provider) -> Result<BTreeSet<String>, String> {
@@ -101,6 +109,7 @@ struct Invocation {
     method: String,
     params: Value,
     reply: Sender<Answer>,
+    interaction: Option<LoginInteraction>,
 }
 
 impl Session {
@@ -129,7 +138,13 @@ impl Session {
                         &settings_path,
                         &call.method,
                         &call.params,
+                        call.interaction,
                     );
+                    if let Ok(state) = context_state(&context) {
+                        let mut state = state.clone();
+                        state.interaction = None;
+                        context.insert_data(state);
+                    }
                     let _ = call.reply.send(result);
                 }
             })
@@ -137,17 +152,28 @@ impl Session {
         Ok(Self(tx))
     }
 
-    pub(super) fn call(&self, method: &str, params: Value) -> Result<Answer, String> {
+    pub(super) fn call(
+        &self,
+        method: &str,
+        params: Value,
+        interaction: Option<LoginInteraction>,
+    ) -> Result<Answer, String> {
         let (reply, answer) = mpsc::channel();
+        let timeout = if interaction.is_some() {
+            LOGIN_TIMEOUT
+        } else {
+            CALL_TIMEOUT
+        };
         self.0
             .send(Invocation {
                 method: method.into(),
                 params,
                 reply,
+                interaction,
             })
             .map_err(|_| "Plugin stopped; retry".to_owned())?;
         answer
-            .recv_timeout(CALL_TIMEOUT + Duration::from_secs(5))
+            .recv_timeout(timeout + Duration::from_secs(5))
             .map_err(|error| match error {
                 mpsc::RecvTimeoutError::Timeout => "Plugin request timed out".into(),
                 mpsc::RecvTimeoutError::Disconnected => "Plugin stopped; retry".into(),
@@ -161,10 +187,27 @@ fn invoke(
     settings_path: &std::path::Path,
     method: &str,
     params: &Value,
+    interaction: Option<LoginInteraction>,
 ) -> Result<Value, String> {
     let mut state = context_state(context).map_err(display)?.clone();
-    state.deadline = Instant::now() + CALL_TIMEOUT;
+    state.deadline = Instant::now()
+        + if interaction.is_some() {
+            LOGIN_TIMEOUT
+        } else {
+            CALL_TIMEOUT
+        };
     state.settings = read_optional(settings_path)?;
+    if interaction.is_some() && state.provider.id == "netease" {
+        state.settings.insert("loginMethod".into(), "qr".into());
+    }
+    if state.provider.id == "kugou-lite" {
+        state
+            .settings
+            .entry("autoVip".into())
+            .or_insert_with(|| "0".into());
+    }
+    state.interaction = interaction;
+    check_cancelled(&state).map_err(display)?;
     context.insert_data(state);
     let entry = module
         .get_value(js_string!(method), context)
@@ -184,7 +227,18 @@ fn invoke(
         Some(promise) => wait(&promise, context).map_err(|error| error_message(error, context))?,
         None => value,
     };
-    Ok(value.to_json(context).map_err(display)?.unwrap_or_default())
+    let value = value.to_json(context).map_err(display)?.unwrap_or_default();
+    let state = context_state(context).map_err(display)?;
+    if state.interaction.is_some() {
+        check_cancelled(state).map_err(display)?;
+        if value.is_null() {
+            return Err("音源未确认登录状态".into());
+        }
+        state
+            .provider
+            .write_account_storage(&state.storage.borrow())?;
+    }
+    Ok(value)
 }
 
 fn load(provider: &Provider, running: bool) -> Result<(Context, Module), String> {
@@ -197,19 +251,22 @@ fn load(provider: &Provider, running: bool) -> Result<(Context, Module), String>
     if bytes.len() > 4 * 1024 * 1024 {
         return Err("Plugin script exceeds 4 MiB".into());
     }
+    let bytes = with_native_qr(provider, bytes)?;
+    let mut storage_provider = provider.clone();
+    storage_provider.session = Default::default();
     let state = State {
-        path: provider.data_dir.join("storage.json"),
+        provider: storage_provider,
         settings: read_optional(&provider.data_dir.join("settings.json"))?,
-        storage: Rc::new(RefCell::new(read_optional(
-            &provider.data_dir.join("storage.json"),
-        )?)),
+        storage: Rc::new(RefCell::new(provider.read_storage(running)?)),
         translations: provider.translations.clone(),
         permissions: provider.permissions.clone(),
         deadline: Instant::now() + CALL_TIMEOUT,
         http: running.then(http_client).transpose()?,
+        interaction: None,
     };
     let mut context = Context::builder()
         .module_loader(Rc::new(IdleModuleLoader))
+        .job_executor(Rc::new(SimpleJobExecutor::new()))
         .build()
         .map_err(display)?;
     let mut limits = RuntimeLimits::default();
@@ -217,11 +274,56 @@ fn load(provider: &Provider, running: bool) -> Result<(Context, Module), String>
     context.set_runtime_limits(limits);
     context.insert_data(state);
     boa_runtime::register(
-        (ConsoleExtension(NullLogger), FetchExtension(ErrorFetcher)),
+        (
+            ConsoleExtension(NullLogger),
+            FetchExtension(ErrorFetcher),
+            TimeoutExtension,
+            Base64Extension,
+        ),
         None,
         &mut context,
     )
     .map_err(display)?;
+    let global = context.global_object();
+    if !global
+        .has_property(js_string!("TextEncoder"), &mut context)
+        .map_err(display)?
+    {
+        EncodingExtension
+            .register(None, &mut context)
+            .map_err(display)?;
+    }
+    if !global
+        .has_property(js_string!("AbortController"), &mut context)
+        .map_err(display)?
+    {
+        AbortControllerExtension
+            .register(None, &mut context)
+            .map_err(display)?;
+    }
+    context
+        .eval(Source::from_bytes(
+            r#"
+        if (typeof AbortSignal.timeout !== "function") {
+            AbortSignal.timeout = function(ms) {
+                const controller = new AbortController();
+                setTimeout(() => controller.abort(), ms);
+                return controller.signal;
+            };
+        }
+        if (typeof AbortSignal.any !== "function") {
+            AbortSignal.any = function(signals) {
+                const controller = new AbortController();
+                for (const signal of signals) {
+                    if (signal.aborted) { controller.abort(signal.reason); break; }
+                    signal.addEventListener("abort", () => controller.abort(signal.reason));
+                }
+                return controller.signal;
+            };
+        }
+    "#,
+        ))
+        .map_err(display)?;
     search_params::register(&mut context).map_err(display)?;
     context
         .register_global_builtin_callable(
@@ -238,16 +340,74 @@ fn load(provider: &Provider, running: bool) -> Result<(Context, Module), String>
     Ok((context, module))
 }
 
+fn with_native_qr(provider: &Provider, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    use sha2::{Digest, Sha256};
+
+    // The pinned QR login scripts decode PNG/JPEG inside JavaScript. Replace only
+    // that local computation after checking the exact entry file.
+    let (expected, original, adapted) = match (provider.id.as_str(), provider.version.as_str()) {
+        ("qqmusic", "0.3.5") => (
+            "eb844e219cd8409afefd19f26bcbd71ae8b371ff138271c3c3c68cfe1c84ae4d",
+            "async function decodeQR(input) {",
+            "async function decodeQR(input) { return host.decodeQrImage(input);",
+        ),
+        ("migu", "0.2.4") => (
+            "a219c294e5f59427624a3ad6c74f2d5507f7fdcab494b0b6e66522e459c14189",
+            "link = qrReader.readQR(dataBytes(picture));",
+            "link = host.decodeQrImage(dataBytes(picture));",
+        ),
+        _ => return Ok(bytes),
+    };
+    if format!("{:x}", Sha256::digest(&bytes)) != expected {
+        return Ok(bytes);
+    }
+    let mut text = String::from_utf8(bytes).map_err(display)?;
+    if provider.id == "qqmusic" {
+        // Replace the complete function body; the next top-level declaration is
+        // part of the same hash-verified source.
+        let start = text
+            .find(original)
+            .ok_or("找不到固定版本的二维码解码函数")?;
+        let end = text[start..]
+            .find("\n// wechat-host.js")
+            .ok_or("找不到二维码解码函数边界")?;
+        text.replace_range(start..start + end, &format!("{adapted} }}\n"));
+    } else {
+        text = text.replacen(original, adapted, 1);
+    }
+    Ok(text.into_bytes())
+}
+
 fn wait(promise: &JsPromise, context: &mut Context) -> JsResult<JsValue> {
     use boa_engine::builtins::promise::PromiseState;
-    let deadline = context_state(context)?.deadline;
+    let state = context_state(context)?;
+    let deadline = state.deadline;
+    let interaction = state.interaction.clone();
+    let executor = context
+        .downcast_job_executor::<SimpleJobExecutor>()
+        .ok_or_else(|| error("Plugin job executor is unavailable"))?;
+    let context = RefCell::new(context);
+    let mut jobs = std::pin::pin!(executor.run_jobs_async(&context));
+    let mut task = TaskContext::from_waker(Waker::noop());
+    let mut drained = false;
     while Instant::now() < deadline {
+        if interaction
+            .as_ref()
+            .is_some_and(LoginInteraction::cancelled)
+        {
+            return Err(error("已取消音源登录"));
+        }
         match promise.state() {
             PromiseState::Fulfilled(value) => return Ok(value),
             PromiseState::Rejected(error) => return Err(JsError::from_opaque(error)),
+            PromiseState::Pending if drained => {
+                return Err(error("Plugin request did not resolve"));
+            }
             PromiseState::Pending => {
-                context.run_jobs()?;
-                if matches!(promise.state(), PromiseState::Pending) {
+                if let Poll::Ready(result) = jobs.as_mut().poll(&mut task) {
+                    result?;
+                    drained = true;
+                } else {
                     thread::sleep(Duration::from_millis(2));
                 }
             }
@@ -307,8 +467,8 @@ fn register_host(provider: &Provider, context: &mut Context) -> JsResult<()> {
     });
     let dir = plugin_path(&provider.dir);
     let data_dir = plugin_path(&provider.data_dir);
-    let host = ObjectInitializer::new(context)
-        .property(js_string!("storage"), storage, Attribute::all())
+    let mut host = ObjectInitializer::new(context);
+    host.property(js_string!("storage"), storage, Attribute::all())
         .property(js_string!("crypto"), crypto, Attribute::all())
         .property(
             js_string!("platform"),
@@ -337,8 +497,16 @@ fn register_host(provider: &Provider, context: &mut Context) -> JsResult<()> {
             js_string!("language"),
             0,
         )
-        .function(secure.clone(), js_string!("signInPrompt"), 1)
-        .function(secure.clone(), js_string!("webSignIn"), 1)
+        .function(
+            NativeFunction::from_fn_ptr(sign_in_prompt),
+            js_string!("signInPrompt"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(decode_qr_image),
+            js_string!("decodeQrImage"),
+            1,
+        )
         .function(secure.clone(), js_string!("waitForRedirect"), 1)
         .function(secure, js_string!("openURL"), 1)
         .function(
@@ -347,9 +515,100 @@ fn register_host(provider: &Provider, context: &mut Context) -> JsResult<()> {
             }),
             js_string!("spawn"),
             2,
-        )
-        .build();
+        );
+    // Bilibili's pinned plugin uses its native QR flow when there is no embedded browser.
+    if provider.id != "bilibili" {
+        host.function(
+            NativeFunction::from_fn_ptr(|_, _, _| Err(error("此音源仅支持扫码登录"))),
+            js_string!("webSignIn"),
+            1,
+        );
+    }
+    let host = host.build();
     context.register_global_property(js_string!("host"), host, Attribute::all())
+}
+
+fn sign_in_prompt(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let state = context_state(context)?.clone();
+    if let Some(interaction) = state.interaction.as_ref() {
+        check_cancelled(&state)?;
+        let value = args
+            .get_or_undefined(0)
+            .to_json(context)?
+            .unwrap_or_default();
+        let prompt: LoginPrompt =
+            serde_json::from_value(value).map_err(|_| error("无效的音源登录提示"))?;
+        if prompt.qr.len() > 2048 || prompt.text.len() > 2048 {
+            return Err(error("音源登录提示过长"));
+        }
+        (interaction.show)(prompt);
+        return Ok(JsValue::undefined());
+    }
+    let text = js_string!("text");
+    if let Some(prompt) = args.get_or_undefined(0).as_object()
+        && prompt.own_property_keys(context)? == [PropertyKey::from(text.clone())]
+        && prompt.get(text, context)?.is_string()
+    {
+        // Settings-based NAS plugins use a text-only prompt to report connection progress.
+        return Ok(JsValue::undefined());
+    }
+    Err(error(
+        "unsupported: interactive plugin authentication is unavailable",
+    ))
+}
+
+fn check_cancelled(state: &State) -> JsResult<()> {
+    if state
+        .interaction
+        .as_ref()
+        .is_some_and(LoginInteraction::cancelled)
+    {
+        return Err(error("已取消音源登录"));
+    }
+    Ok(())
+}
+
+fn decode_qr_image(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let state = context_state(context)?;
+    check_cancelled(state)?;
+    if !matches!(state.provider.id.as_str(), "qqmusic" | "migu") || state.interaction.is_none() {
+        return Err(error("二维码识别只用于当前音源登录"));
+    }
+    let image = args
+        .get_or_undefined(0)
+        .as_object()
+        .and_then(|value| JsUint8Array::from_object(value.clone()).ok())
+        .ok_or_else(|| error("无法读取登录二维码图像"))?;
+    if image.length(context)? > 1024 * 1024 {
+        return Err(error("登录二维码图像过大"));
+    }
+    let bytes = image.to_vec(context)?;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| error("登录二维码图像格式无效"))?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(1024);
+    limits.max_image_height = Some(1024);
+    limits.max_alloc = Some(8 * 1024 * 1024);
+    reader.limits(limits);
+    let gray = reader
+        .decode()
+        .map_err(|_| error("无法读取登录二维码图像"))?
+        .into_luma8();
+    let mut decoder = quircs::Quirc::default();
+    for code in decoder
+        .identify(gray.width() as usize, gray.height() as usize, gray.as_raw())
+        .flatten()
+    {
+        if let Ok(decoded) = code.decode()
+            && decoded.payload.len() <= 2048
+            && let Ok(payload) = String::from_utf8(decoded.payload)
+            && !payload.is_empty()
+        {
+            return Ok(js_string!(payload).into());
+        }
+    }
+    Err(error("无法识别平台发送的登录二维码"))
 }
 
 fn plugin_path(path: &std::path::Path) -> String {
@@ -429,10 +688,19 @@ fn storage_set(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult
         .to_json(context)?
         .unwrap_or_default();
     let state = context_state(context)?;
+    check_cancelled(state)?;
     let mut storage = state.storage.borrow_mut();
-    storage.insert(key, value);
-    if state.http.is_some() {
-        write_json(&state.path, &*storage).map_err(error)?;
+    let previous = storage.insert(key.clone(), value);
+    if state.http.is_some()
+        && !(state.interaction.is_some() && state.provider.protected_key(&key))
+        && let Err(err) = state.provider.write_storage(&storage, &key)
+    {
+        if let Some(previous) = previous {
+            storage.insert(key, previous);
+        } else {
+            storage.remove(&key);
+        }
+        return Err(error(err));
     }
     Ok(JsValue::undefined())
 }
@@ -440,9 +708,15 @@ fn storage_set(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult
 fn storage_remove(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let key = string_arg(args, 0, context)?;
     let state = context_state(context)?;
+    check_cancelled(state)?;
     let mut storage = state.storage.borrow_mut();
-    if storage.remove(&key).is_some() && state.http.is_some() {
-        write_json(&state.path, &*storage).map_err(error)?;
+    if let Some(previous) = storage.remove(&key)
+        && state.http.is_some()
+        && !(state.interaction.is_some() && state.provider.protected_key(&key))
+        && let Err(err) = state.provider.write_storage(&storage, &key)
+    {
+        storage.insert(key, previous);
+        return Err(error(err));
     }
     Ok(JsValue::undefined())
 }
@@ -622,6 +896,7 @@ fn request_bytes(body: JsValue, context: &mut Context) -> JsResult<Vec<u8>> {
 }
 
 fn fetch_request(state: &State, mut request: Request) -> Result<Response, String> {
+    check_cancelled(state).map_err(display)?;
     let client = state
         .http
         .as_ref()

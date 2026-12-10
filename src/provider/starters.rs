@@ -2,15 +2,42 @@ use std::{
     fs,
     io::{self, Cursor, Read},
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Mutex,
     thread,
     time::Duration,
 };
 
-use reqwest::blocking::Client;
+use boa_engine::{
+    Context, Module, Source, builtins::promise::PromiseState, module::IdleModuleLoader,
+};
+use reqwest::{
+    StatusCode, Url,
+    blocking::{Client, ClientBuilder},
+    redirect::Policy,
+};
+use semver::Version;
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::{Manifest, Provider, display, read_json};
+use super::{Manifest, Provider, display, read_json, valid_id};
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct CommunityPackage {
+    pub id: String,
+    pub version: String,
+    pub url: String,
+    pub sha256: String,
+    pub platforms: Vec<String>,
+}
+
+impl CommunityPackage {
+    pub fn supports_current_platform(&self) -> bool {
+        let platform = std::env::consts::OS;
+        matches!(platform, "windows" | "android")
+            && self.platforms.iter().any(|item| item == platform)
+    }
+}
 
 struct Starter {
     id: &'static str,
@@ -79,7 +106,14 @@ const STARTERS: [Starter; 9] = [
 
 const MAX_ZIP_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_EXPANDED_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_ENTRY_BYTES: u64 = 4 * 1024 * 1024;
+// The Android fork is based on MyGo Music 0.1.26. App versions here start again at 0.1.0.
+const MYGO_PLUGIN_BASELINE: Version = Version::new(0, 1, 26);
 static INSTALLING: Mutex<()> = Mutex::new(());
+
+pub(super) fn is_starter(id: &str) -> bool {
+    STARTERS.iter().any(|starter| starter.id == id)
+}
 
 pub(super) fn install(root: &Path) -> Vec<String> {
     let Ok(_guard) = INSTALLING.lock() else {
@@ -89,12 +123,7 @@ pub(super) fn install(root: &Path) -> Vec<String> {
     if let Err(error) = fs::create_dir_all(&state) {
         return vec![display(error)];
     }
-    let client = Client::builder()
-        .user_agent("mygo-music-rust")
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(30))
-        .https_only(true)
-        .build();
+    let client = download_client().build();
     let client = match client {
         Ok(client) => client,
         Err(error) => return vec![display(error.without_url())],
@@ -135,22 +164,8 @@ fn install_one(
     if installed(root, starter.id)? {
         return fs::write(marker, []).map_err(display);
     }
-    let response = client
-        .get(starter.url)
-        .send()
-        .and_then(|response| response.error_for_status())
-        .map_err(|error| display(error.without_url()))?;
-    let mut zip = Vec::new();
-    response
-        .take(MAX_ZIP_BYTES + 1)
-        .read_to_end(&mut zip)
-        .map_err(display)?;
-    if zip.len() as u64 > MAX_ZIP_BYTES {
-        return Err("Starter archive exceeds 32 MiB".into());
-    }
-    if format!("{:x}", Sha256::digest(&zip)) != starter.sha256 {
-        return Err("Starter archive SHA-256 differs".into());
-    }
+    let zip = download_archive(client, starter.url)?;
+    verify_archive(&zip, starter.sha256)?;
 
     let temp = tempfile::Builder::new()
         .prefix(".install-")
@@ -169,8 +184,15 @@ fn install_one(
 }
 
 fn installed(root: &Path, id: &str) -> Result<bool, String> {
-    if root.join(id).try_exists().map_err(display)? {
-        return Ok(true);
+    Ok(installed_directory(root, id)?.is_some())
+}
+
+fn installed_directory(root: &Path, id: &str) -> Result<Option<PathBuf>, String> {
+    let exact = root.join(id);
+    match fs::symlink_metadata(&exact) {
+        Ok(_) => return Ok(Some(exact)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(display(error)),
     }
     for entry in fs::read_dir(root).map_err(display)? {
         let entry = entry.map_err(display)?;
@@ -180,10 +202,317 @@ fn installed(root: &Path, id: &str) -> Result<bool, String> {
         if read_json::<Manifest>(&entry.path().join("plugin.json"))
             .is_ok_and(|manifest| manifest.id == id)
         {
-            return Ok(true);
+            return Ok(Some(entry.path()));
         }
     }
-    Ok(false)
+    Ok(None)
+}
+
+fn download_client() -> ClientBuilder {
+    Client::builder()
+        .user_agent("mygo-music-rust")
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(30))
+        .https_only(true)
+}
+
+fn download_archive(client: &Client, url: impl reqwest::IntoUrl) -> Result<Vec<u8>, String> {
+    let response = client
+        .get(url)
+        .timeout(Duration::from_secs(30))
+        .send()
+        .map_err(|error| display(error.without_url()))?;
+    if response.status() != StatusCode::OK {
+        return Err(format!(
+            "Plugin archive download failed (HTTP {})",
+            response.status().as_u16()
+        ));
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_ZIP_BYTES)
+    {
+        return Err("Plugin archive exceeds 32 MiB".into());
+    }
+    let mut zip = Vec::new();
+    response
+        .take(MAX_ZIP_BYTES + 1)
+        .read_to_end(&mut zip)
+        .map_err(|_| "Could not read plugin archive".to_owned())?;
+    if zip.len() as u64 > MAX_ZIP_BYTES {
+        return Err("Plugin archive exceeds 32 MiB".into());
+    }
+    Ok(zip)
+}
+
+fn verify_archive(bytes: &[u8], expected_sha256: &str) -> Result<(), String> {
+    if bytes.len() as u64 > MAX_ZIP_BYTES {
+        return Err("Plugin archive exceeds 32 MiB".into());
+    }
+    if format!("{:x}", Sha256::digest(bytes)) != expected_sha256 {
+        return Err("Plugin archive SHA-256 differs".into());
+    }
+    Ok(())
+}
+
+pub(super) fn install_community(root: &Path, package: &CommunityPackage) -> Result<(), String> {
+    if !package.supports_current_platform() {
+        return Err("此音源不支持当前平台".into());
+    }
+    if !valid_id(&package.id)
+        || !portable_component(&package.id)
+        || package.version.len() > 128
+        || parse_version(&package.version).is_err()
+        || package.sha256.len() != 64
+        || !package
+            .sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+    {
+        return Err("Invalid community package metadata".into());
+    }
+    let url = community_url(&package.url)?;
+    fs::create_dir_all(root).map_err(display)?;
+    if already_installed(root, package)? {
+        return Ok(());
+    }
+    let client = download_client()
+        .redirect(Policy::custom(|attempt| {
+            let url = attempt.url();
+            let allowed = github_download_origin(url)
+                && (url.host_str() != Some("raw.githubusercontent.com")
+                    || url.query().is_none() && pinned_raw_archive(url));
+            if attempt.previous().len() > 4 || !allowed {
+                attempt.error("Plugin archive redirected outside GitHub download hosts")
+            } else {
+                attempt.follow()
+            }
+        }))
+        .build()
+        .map_err(|error| display(error.without_url()))?;
+    let bytes = download_archive(&client, url)?;
+    install_community_archive(root, package, &bytes)
+}
+
+fn already_installed(root: &Path, package: &CommunityPackage) -> Result<bool, String> {
+    let Some(dir) = installed_directory(root, &package.id)? else {
+        return Ok(false);
+    };
+    let same = read_json::<Manifest>(&dir.join("plugin.json"))
+        .is_ok_and(|manifest| manifest.id == package.id && manifest.version == package.version);
+    if same {
+        Ok(true)
+    } else {
+        Err("此音源的安装目录已被占用或存在其他版本".into())
+    }
+}
+
+fn community_url(raw: &str) -> Result<Url, String> {
+    let invalid = || {
+        "Community packages must use a GitHub release, codeload archive, or commit-pinned GitHub ZIP".to_owned()
+    };
+    let url = Url::parse(raw).map_err(|_| invalid())?;
+    if !github_download_origin(&url)
+        || url.query().is_some()
+        || raw
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    {
+        return Err(invalid());
+    }
+    let segments: Vec<_> = url.path_segments().ok_or_else(invalid)?.collect();
+    let valid = match (url.host_str(), segments.as_slice()) {
+        (Some("github.com"), [owner, repo, "releases", "download", tag, zip]) => {
+            github_repo_part(owner)
+                && github_repo_part(repo)
+                && !tag.is_empty()
+                && zip.ends_with(".zip")
+        }
+        (
+            Some("codeload.github.com"),
+            [owner, repo, "zip", tag] | [owner, repo, "zip", "refs", "tags", tag],
+        ) => github_repo_part(owner) && github_repo_part(repo) && !tag.is_empty(),
+        (Some("raw.githubusercontent.com"), _) => pinned_raw_archive(&url),
+        _ => false,
+    };
+    if !valid {
+        return Err(invalid());
+    }
+    Ok(url)
+}
+
+fn pinned_raw_archive(url: &Url) -> bool {
+    let Some(segments) = url.path_segments() else {
+        return false;
+    };
+    let segments: Vec<_> = segments.collect();
+    let [owner, repo, commit, dirs @ .., zip] = segments.as_slice() else {
+        return false;
+    };
+    github_repo_part(owner)
+        && github_repo_part(repo)
+        && commit.len() == 40
+        && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && dirs.iter().all(|dir| !dir.is_empty())
+        && zip.ends_with(".zip")
+}
+
+fn github_repo_part(text: &str) -> bool {
+    !matches!(text, "" | "." | "..")
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+}
+
+fn github_download_origin(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.port_or_known_default() == Some(443)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none()
+        && matches!(
+            url.host_str(),
+            Some(
+                "github.com"
+                    | "codeload.github.com"
+                    | "release-assets.githubusercontent.com"
+                    | "objects.githubusercontent.com"
+                    | "github-releases.githubusercontent.com"
+                    | "raw.githubusercontent.com"
+            )
+        )
+}
+
+fn install_community_archive(
+    root: &Path,
+    package: &CommunityPackage,
+    bytes: &[u8],
+) -> Result<(), String> {
+    verify_archive(bytes, &package.sha256)?;
+    let temp = tempfile::Builder::new()
+        .prefix(".install-")
+        .tempdir_in(root)
+        .map_err(display)?;
+    let plugin_dir = unpack(bytes, temp.path())?;
+    preflight(&plugin_dir, package)?;
+
+    let _guard = INSTALLING
+        .lock()
+        .map_err(|_| "Plugin installer is unavailable".to_owned())?;
+    if !already_installed(root, package)? {
+        fs::rename(plugin_dir, root.join(&package.id)).map_err(display)?;
+    }
+    Ok(())
+}
+
+fn parse_version(raw: &str) -> Result<Version, semver::Error> {
+    Version::parse(raw.strip_prefix('v').unwrap_or(raw))
+}
+
+fn preflight(plugin_dir: &Path, package: &CommunityPackage) -> Result<(), String> {
+    #[derive(Deserialize)]
+    struct CommunityManifest {
+        #[serde(flatten)]
+        base: Manifest,
+        #[serde(rename = "minAppVersion")]
+        min_app_version: Option<String>,
+        playback: Option<String>,
+    }
+
+    let root = plugin_dir.canonicalize().map_err(display)?;
+    let manifest: CommunityManifest = read_json(&root.join("plugin.json"))?;
+    if manifest.base.id != package.id || manifest.base.version != package.version {
+        return Err("Community archive identifier or version differs".into());
+    }
+    if manifest.base.name.trim().is_empty()
+        || !matches!(manifest.playback.as_deref(), None | Some("" | "stream"))
+    {
+        return Err("Plugin manifest is incompatible with local stream playback".into());
+    }
+    if let Some(minimum) = manifest.min_app_version.as_deref() {
+        let minimum = parse_version(minimum)
+            .map_err(|_| "Invalid minimum MyGo plugin host version".to_owned())?;
+        if minimum.cmp_precedence(&MYGO_PLUGIN_BASELINE).is_gt() {
+            return Err("Plugin requires a newer MyGo plugin host".into());
+        }
+    }
+
+    let entry = root
+        .join(manifest.base.main)
+        .canonicalize()
+        .map_err(display)?;
+    if !entry.starts_with(&root)
+        || !entry.is_file()
+        || !matches!(
+            entry.extension().and_then(std::ffi::OsStr::to_str),
+            Some("js" | "mjs")
+        )
+    {
+        return Err("Plugin entry must be a JavaScript file inside its archive".into());
+    }
+    let mut source = Vec::new();
+    fs::File::open(entry)
+        .map_err(display)?
+        .take(MAX_ENTRY_BYTES + 1)
+        .read_to_end(&mut source)
+        .map_err(display)?;
+    if source.len() as u64 > MAX_ENTRY_BYTES {
+        return Err("Plugin script exceeds 4 MiB".into());
+    }
+    thread::Builder::new()
+        .name("community-plugin-preflight".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || check_module(&source))
+        .map_err(display)?
+        .join()
+        .map_err(|_| "Plugin validation stopped".to_owned())?
+}
+
+fn check_module(source: &[u8]) -> Result<(), String> {
+    let mut context = Context::builder()
+        .module_loader(Rc::new(IdleModuleLoader))
+        .build()
+        .map_err(display)?;
+    let module = Module::parse(Source::from_bytes(source), None, &mut context).map_err(display)?;
+    let loaded = module.load(&mut context);
+    context.run_jobs().map_err(display)?;
+    if !matches!(loaded.state(), PromiseState::Fulfilled(_)) {
+        return Err("Plugin imports modules that this host cannot load".into());
+    }
+    module.link(&mut context).map_err(display)?;
+    let namespace = module.namespace(&mut context);
+    let exports = namespace.own_property_keys(&mut context).map_err(display)?;
+    if !exports.iter().any(|key| matches!(key, boa_engine::property::PropertyKey::String(name) if name.to_std_string_escaped() == "stream")) {
+        return Err("Plugin has no stream export".into());
+    }
+    Ok(())
+}
+
+fn portable_component(name: &str) -> bool {
+    if name.ends_with(['.', ' '])
+        || name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, ':' | '\\' | '"' | '<' | '>' | '|' | '?' | '*'))
+    {
+        return false;
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    !matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) && !stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|n| {
+            matches!(
+                n,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
 }
 
 fn unpack(bytes: &[u8], destination: &Path) -> Result<PathBuf, String> {
@@ -200,7 +529,12 @@ fn unpack(bytes: &[u8], destination: &Path) -> Result<PathBuf, String> {
             return Err("Symbolic link in plugin ZIP".into());
         }
         let name = file.enclosed_name().ok_or("Invalid path in plugin ZIP")?;
-        if file.name().contains([':', '\\']) {
+        if !file
+            .name()
+            .split('/')
+            .filter(|name| !name.is_empty())
+            .all(portable_component)
+        {
             return Err("Invalid path in plugin ZIP".into());
         }
         let path = container.join(name);
@@ -278,4 +612,189 @@ pub(super) fn test_archives(
                 .map_err(|error| format!("{}: {error}", starter.id))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod community_tests {
+    use super::*;
+    use std::io::Write;
+
+    fn archive(id: &str, version: &str, entry: &str, extra: serde_json::Value) -> Vec<u8> {
+        let mut manifest =
+            serde_json::json!({"id":id,"name":"Local Fixture","version":version,"main":"entry.js"});
+        manifest
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let mut file = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        file.start_file("fixture/plugin.json", options).unwrap();
+        file.write_all(&serde_json::to_vec(&manifest).unwrap())
+            .unwrap();
+        file.start_file("fixture/entry.js", options).unwrap();
+        file.write_all(entry.as_bytes()).unwrap();
+        file.finish().unwrap().into_inner()
+    }
+
+    fn package(bytes: &[u8]) -> CommunityPackage {
+        CommunityPackage {
+            id: "community-fixture".into(),
+            version: "1.0.0".into(),
+            url: "https://github.com/example/fixture/releases/download/v1.0.0/plugin.zip".into(),
+            sha256: format!("{:x}", Sha256::digest(bytes)),
+            platforms: vec!["windows".into(), "android".into()],
+        }
+    }
+
+    #[test]
+    fn community_commits_exact_archive_without_evaluating_it_or_touching_saved_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let settings_dir = root.path().join(".data/community-fixture");
+        fs::create_dir_all(&settings_dir).unwrap();
+        let settings = settings_dir.join("settings.json");
+        fs::write(&settings, br#"{"account":"preserved"}"#).unwrap();
+
+        let entry = "throw new Error('must not run during install'); export function stream() {}";
+        let bytes = archive(
+            "community-fixture",
+            "1.0.0",
+            entry,
+            serde_json::json!({"minAppVersion":"0.1.8"}),
+        );
+        let pkg = package(&bytes);
+        install_community_archive(root.path(), &pkg, &bytes).unwrap();
+        let installed = root.path().join("community-fixture/entry.js");
+        assert_eq!(fs::read_to_string(&installed).unwrap(), entry);
+        assert_eq!(
+            fs::read_to_string(&settings).unwrap(),
+            r#"{"account":"preserved"}"#
+        );
+
+        let second = archive(
+            "community-fixture",
+            "1.0.0",
+            "export function stream() {}",
+            serde_json::json!({}),
+        );
+        install_community_archive(root.path(), &package(&second), &second).unwrap();
+        assert_eq!(fs::read_to_string(&installed).unwrap(), entry);
+        let conflicting = archive(
+            "community-fixture",
+            "2.0.0",
+            "export function stream() {}",
+            serde_json::json!({}),
+        );
+        let mut target = package(&conflicting);
+        target.version = "2.0.0".into();
+        assert!(install_community_archive(root.path(), &target, &conflicting).is_err());
+        assert_eq!(fs::read_to_string(&installed).unwrap(), entry);
+    }
+
+    #[test]
+    fn community_rejects_wrong_digest_identity_or_incompatible_modules() {
+        let root = tempfile::tempdir().unwrap();
+        let stream = "export function stream() {}";
+        let version = "1.0.0";
+        let valid = archive("community-fixture", version, stream, serde_json::json!({}));
+        let mut wrong_digest = package(&valid);
+        wrong_digest.sha256 = "0".repeat(64);
+        assert!(
+            install_community_archive(root.path(), &wrong_digest, &valid)
+                .unwrap_err()
+                .contains("SHA-256")
+        );
+
+        for bytes in [
+            archive("different-id", version, stream, serde_json::json!({})),
+            archive("community-fixture", "2.0.0", stream, serde_json::json!({})),
+            archive(
+                "community-fixture",
+                version,
+                stream,
+                serde_json::json!({"minAppVersion":"9.2.0"}),
+            ),
+            archive(
+                "community-fixture",
+                version,
+                stream,
+                serde_json::json!({"main":"../entry.js"}),
+            ),
+            archive(
+                "community-fixture",
+                version,
+                stream,
+                serde_json::json!({"playback":"remote"}),
+            ),
+            archive(
+                "community-fixture",
+                version,
+                "import 'https://example.invalid/file.js'; export function stream() {}",
+                serde_json::json!({}),
+            ),
+            archive(
+                "community-fixture",
+                version,
+                "export function stream( {}",
+                serde_json::json!({}),
+            ),
+        ] {
+            assert!(install_community_archive(root.path(), &package(&bytes), &bytes).is_err());
+        }
+        assert!(root.path().read_dir().unwrap().next().is_none());
+    }
+
+    #[test]
+    fn community_download_origin_is_limited_to_github_release_and_codeload() {
+        for allowed in [
+            "https://github.com/example/fixture/releases/download/v1.0.0/plugin.zip",
+            "https://codeload.github.com/example/fixture/zip/refs/tags/v1.0.0",
+            "https://codeload.github.com/example/fixture/zip/3306b9a8d2f3ab6a3b514950b14afa927c7e3574",
+            "https://raw.githubusercontent.com/example/fixture/3306b9a8d2f3ab6a3b514950b14afa927c7e3574/music/released.zip",
+        ] {
+            assert!(community_url(allowed).is_ok(), "{allowed}");
+        }
+        for forbidden in [
+            "http://github.com/example/fixture/releases/download/v1.0.0/plugin.zip",
+            "https://user@github.com/example/fixture/releases/download/v1.0.0/plugin.zip",
+            "https://github.com:444/example/fixture/releases/download/v1.0.0/plugin.zip",
+            "https://github.com.example.invalid/example/fixture/releases/download/v1.0.0/plugin.zip",
+            "https://github.com/example/fixture/releases/download/v1.0.0/plugin.zip?token=secret",
+            "https://github.com/example/fixture/zip/refs/tags/v1.0.0",
+            "https://raw.githubusercontent.com/example/fixture/HEAD/plugin.zip",
+            "https://raw.githubusercontent.com/example/fixture/3306b9a8d2f3ab6a3b514950b14afa927c7e3574/music/released.js",
+        ] {
+            assert!(community_url(forbidden).is_err(), "{forbidden}");
+        }
+    }
+
+    #[test]
+    #[ignore = "downloads three pinned community plugin archives from GitHub"]
+    fn live_core_community_sources_install_and_load() {
+        #[derive(serde::Deserialize)]
+        struct Source {
+            package: Option<CommunityPackage>,
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let ids = ["kuwo", "qianqian", "gdstudio"];
+        let sources: Vec<Source> =
+            serde_json::from_str(include_str!("community_music.json")).unwrap();
+        for id in ids {
+            let package = sources
+                .iter()
+                .filter_map(|source| source.package.as_ref())
+                .find(|package| package.id == id)
+                .unwrap();
+            Provider::install_community(root.path(), package)
+                .unwrap_or_else(|error| panic!("{id}: {error}"));
+        }
+        let plugins = Provider::discover(root.path()).unwrap();
+        for id in ids {
+            let plugin = plugins
+                .iter()
+                .find(|plugin| plugin.id == id)
+                .unwrap_or_else(|| panic!("{id} did not load in the sandbox"));
+            assert!(plugin.can("search") && plugin.can("stream"), "{id}");
+        }
+    }
 }

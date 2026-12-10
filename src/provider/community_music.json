@@ -1,0 +1,240 @@
+[
+  {
+    "name": "酷我音乐",
+    "repository": "https://github.com/hhym/mygo-music-kuwo-plugin",
+    "note": "可浏览和搜索公开曲目。扫码登录依赖原版 MyGo 的网页登录功能。",
+    "package": {
+      "url": "https://github.com/hhym/mygo-music-kuwo-plugin/releases/download/v1.4.1/kuwo-1.4.1.zip",
+      "sha256": "826ec7029ca1f4542d4edc5868a7498d4136745c1de883759f1b347c323929cb",
+      "id": "kuwo",
+      "version": "1.4.1",
+      "platforms": [
+        "windows",
+        "android"
+      ]
+    }
+  },
+  {
+    "name": "千千音乐",
+    "repository": "https://github.com/hhym/mygo-music-qianqian-plugin",
+    "note": "支持公开曲目、专辑和歌单。实际音质取决于曲目提供的格式。",
+    "package": {
+      "url": "https://github.com/hhym/mygo-music-qianqian-plugin/releases/download/v1.0.0/qianqian-1.0.0.zip",
+      "sha256": "a943aba4a56d35875a327e4a8bfe9a86905b0697d97b2c7ceacfab5f59cfa175",
+      "id": "qianqian",
+      "version": "1.0.0",
+      "platforms": [
+        "windows",
+        "android"
+      ]
+    }
+  },
+  {
+    "name": "GD 音乐台",
+    "repository": "https://github.com/TingnikuaiyuKeqing1120/gd-music-plugin",
+    "note": "聚合搜索和直链由 GD 音乐台提供，有线路和请求频率限制。",
+    "package": {
+      "url": "https://github.com/TingnikuaiyuKeqing1120/gd-music-plugin/releases/download/v2.2.0/gd-music-plugin-v2.zip",
+      "sha256": "0b6da52be2b912e3e23d6603df7b6605bc32f777c39edc3421068b8521e8b673",
+      "id": "gdstudio",
+      "version": "2.2.0",
+      "platforms": [
+        "windows",
+        "android"
+      ]
+    }
+  },
+  {
+    "name": "汽水音乐",
+    "repository": "https://github.com/lane128/mygo-music-qishui",
+    "note": "依赖原生登录和签名助手，当前宿主无法运行。",
+    "package": null
+  },
+  {
+    "name": "李志",
+    "repository": "https://github.com/djyde/mygo-lizhi",
+    "note": "曲目来自 nj-lizhi/song，歌曲及歌词可用性取决于上游公开资源。",
+    "package": {
+      "url": "https://codeload.github.com/djyde/mygo-lizhi/zip/87b97fd99a8453c56af5a768ce48a3454305f869",
+      "sha256": "0a72f678efc265279a23be71fcb47053227010bd50707ba533e8ed0b145a6a68",
+      "id": "lizhi",
+      "version": "1.1.0",
+      "platforms": [
+        "windows",
+        "android"
+      ]
+    }
+  },
+  {
+    "name": "陈升",
+    "repository": "https://github.com/nimrc/mygo-chensheng",
+    "note": "曲目来自 DaHuang-zju/sheng-night-audio，按专辑整理。",
+    "package": {
+      "url": "https://codeload.github.com/nimrc/mygo-chensheng/zip/042976866e7abef834987638ac7b40916dab1c2a",
+      "sha256": "386e14717f96d7fbabcb6aaeef3bf317ca88be6ca819fb840a667c586caf532e",
+      "id": "chensheng",
+      "version": "1.0.0",
+      "platforms": [
+        "windows",
+        "android"
+      ]
+    }
+  },
+  {
+    "name": "YouTube Music",
+    "repository": "https://github.com/egoist/mygo-music-youtube-music",
+    "note": "依赖网页登录、yt-dlp 和 FFmpeg 进程，当前宿主无法运行。",
+    "package": null
+  },
+  {
+    "name": "Spotify",
+    "repository": "https://github.com/starriv/mygo-music-spotify",
+    "alternate_repository": "https://github.com/r0k1s-i/mygotify",
+    "note": "直连插件依赖 Spotify Connect、账号登录和 Soloist。MyGotify 用 Spotify 浏览、从 YouTube Music 播放，依赖网页登录和外部播放器。",
+    "package": null
+  },
+  {
+    "name": "Apple Music",
+    "repository": "https://github.com/LYJW131/mygo-music-apple-music",
+    "note": "依赖 Apple Music 登录、原生播放助手及账户订阅，当前宿主无法运行。",
+    "package": null
+  },
+  {
+    "name": "5sing",
+    "repository": "https://github.com/hhym/mygo-music-plugins/tree/12c693770a5eb6b0dd8f3d8b6a73769f39adb6a0/plugins/5sing",
+    "note": "酷狗旗下原创、翻唱及伴奏目录。",
+    "package": {
+      "url": "https://raw.githubusercontent.com/hhym/mygo-music-plugins/12c693770a5eb6b0dd8f3d8b6a73769f39adb6a0/dist/5sing-1.0.0.zip",
+      "sha256": "e9e1f758874af21ae0b5fbb3d7d716f1d3f3f008a8812c2a22284b6156ecb0ca",
+      "id": "5sing",
+      "version": "1.0.0",
+      "platforms": [
+        "windows",
+        "android"
+      ]
+    }
+  },
+  {
+    "name": "5nd 音乐",
+    "repository": "https://github.com/hhym/mygo-music-plugins/tree/12c693770a5eb6b0dd8f3d8b6a73769f39adb6a0/plugins/5nd-music",
+    "note": "支持公开目录和直链。仅能通过浏览器访问的曲目无法在应用内播放。",
+    "package": {
+      "url": "https://raw.githubusercontent.com/hhym/mygo-music-plugins/12c693770a5eb6b0dd8f3d8b6a73769f39adb6a0/dist/5nd-music-1.6.2.zip",
+      "sha256": "bdea10a122dc338a8edabe2f7a492ee46d6e97eeb7524ae2603efe215865e2a7",
+      "id": "5nd-music",
+      "version": "1.6.2",
+      "platforms": [
+        "windows",
+        "android"
+      ]
+    }
+  },
+  {
+    "name": "九天音乐",
+    "repository": "https://github.com/hhym/mygo-music-plugins/tree/12c693770a5eb6b0dd8f3d8b6a73769f39adb6a0/plugins/nine-sky",
+    "note": "支持搜索、榜单和站点提供的试听。",
+    "package": {
+      "url": "https://raw.githubusercontent.com/hhym/mygo-music-plugins/12c693770a5eb6b0dd8f3d8b6a73769f39adb6a0/dist/nine-sky-1.0.1.zip",
+      "sha256": "67614b2a81d61c0c04ab7e306fbe73ff3a2a539329a74f87ecea329096446323",
+      "id": "nine-sky",
+      "version": "1.0.1",
+      "platforms": [
+        "windows",
+        "android"
+      ]
+    }
+  },
+  {
+    "name": "番茄音乐",
+    "repository": "https://github.com/hhym/mygo-music-plugins/tree/12c693770a5eb6b0dd8f3d8b6a73769f39adb6a0/plugins/fanqie-music",
+    "note": "可从首页浏览和播放。搜索范围限于首页热门曲目。",
+    "package": {
+      "url": "https://raw.githubusercontent.com/hhym/mygo-music-plugins/12c693770a5eb6b0dd8f3d8b6a73769f39adb6a0/dist/fanqie-music-1.0.0.zip",
+      "sha256": "905529139af92ed3e51d7118d107fd581859b3fa5d688ce4a68a3ceeecc944df",
+      "id": "fanqie-music",
+      "version": "1.0.0",
+      "platforms": [
+        "windows",
+        "android"
+      ]
+    }
+  },
+  {
+    "name": "布谷音乐",
+    "repository": "https://github.com/hhym/mygo-music-plugins/tree/12c693770a5eb6b0dd8f3d8b6a73769f39adb6a0/plugins/buguyy-music",
+    "note": "支持公开曲目目录和搜索。曲目可用性以站点返回为准。",
+    "package": {
+      "url": "https://raw.githubusercontent.com/hhym/mygo-music-plugins/12c693770a5eb6b0dd8f3d8b6a73769f39adb6a0/dist/buguyy-music-1.0.0.zip",
+      "sha256": "1ff8ea2e4d31c37c9c2faff1aa49fa880256576a1ddd3f1908519d32fa28e5a6",
+      "id": "buguyy-music",
+      "version": "1.0.0",
+      "platforms": [
+        "windows",
+        "android"
+      ]
+    }
+  },
+  {
+    "name": "MvBox 点歌台",
+    "repository": "https://github.com/hhym/mygo-music-plugins/tree/12c693770a5eb6b0dd8f3d8b6a73769f39adb6a0/plugins/mvbox-plugin",
+    "note": "公开目录含原创和伴奏。网页登录依赖原版 MyGo。",
+    "package": {
+      "url": "https://raw.githubusercontent.com/hhym/mygo-music-plugins/12c693770a5eb6b0dd8f3d8b6a73769f39adb6a0/dist/mvbox-plugin-1.4.1.zip",
+      "sha256": "793e0b7e48a958f91c9fa4aeaf346628b99f44e09fc8a8e01eace01f0f28413a",
+      "id": "mvbox-plugin",
+      "version": "1.4.1",
+      "platforms": [
+        "windows",
+        "android"
+      ]
+    }
+  },
+  {
+    "name": "清风 DJ 音乐网",
+    "repository": "https://github.com/hhym/mygo-music-plugins/tree/12c693770a5eb6b0dd8f3d8b6a73769f39adb6a0/plugins/vvdj-music",
+    "note": "支持站点公开串烧、榜单及曲目搜索。",
+    "package": {
+      "url": "https://raw.githubusercontent.com/hhym/mygo-music-plugins/12c693770a5eb6b0dd8f3d8b6a73769f39adb6a0/dist/vvdj-music-1.0.0.zip",
+      "sha256": "9cfd1f1a93de7e6038f080959b99809e558462861e6e69d6da3151c7b30875f8",
+      "id": "vvdj-music",
+      "version": "1.0.0",
+      "platforms": [
+        "windows",
+        "android"
+      ]
+    }
+  },
+  {
+    "name": "36DJ 舞曲",
+    "repository": "https://github.com/hhym/mygo-music-plugins/tree/12c693770a5eb6b0dd8f3d8b6a73769f39adb6a0/plugins/36dj-music",
+    "note": "支持站点公开舞曲及分类。音频链接受站点有效期限制。",
+    "package": {
+      "url": "https://raw.githubusercontent.com/hhym/mygo-music-plugins/12c693770a5eb6b0dd8f3d8b6a73769f39adb6a0/dist/36dj-music-1.0.0.zip",
+      "sha256": "6abdf013ea727b5bae76ca6f554d19b9bec9cd31a10a384ea7bfbb31b0ce51e1",
+      "id": "36dj-music",
+      "version": "1.0.0",
+      "platforms": [
+        "windows",
+        "android"
+      ]
+    }
+  },
+  {
+    "name": "葫芦音乐",
+    "repository": "https://github.com/hhym/mygo-music-hulumusic-plugin",
+    "note": "部分来源依赖外部 FFmpeg、合并音频和浏览器回退，整包兼容性未确认。",
+    "package": null
+  },
+  {
+    "name": "粽子音源",
+    "repository": "https://github.com/ZONGZI-000/zongzi-mygo-plugin-stable",
+    "note": "YouTube 和播客播放依赖 FFmpeg 转码与本地音频代理，整包兼容性未确认。",
+    "package": null
+  },
+  {
+    "name": "洛雪音源",
+    "repository": "https://github.com/jfeng018/mygo-music-lx-source",
+    "note": "适配用户自行配置的第三方脚本，上游包本身不提供曲库。",
+    "package": null
+  }
+]

@@ -1,4 +1,10 @@
+mod approval;
+mod community;
+mod federated;
 mod licenses;
+mod remote_queue;
+mod source;
+mod source_account;
 mod updates;
 mod view;
 
@@ -26,6 +32,8 @@ enum Page {
     Artist(String),
     Playlist(String),
     Online,
+    Federated,
+    Sources,
     NowPlaying,
     Queue,
     Update,
@@ -33,14 +41,23 @@ enum Page {
 
 enum Event {
     Providers(Vec<Provider>, Vec<String>),
+    CommunityInstalled {
+        name: String,
+        result: Result<Vec<Provider>, String>,
+    },
     Catalog(u64, Result<Catalog, String>),
     CatalogCover(u64, Option<Vec<u8>>),
+    KugouArt(u64, String, Vec<u8>),
     RemoteAudio(u64, Result<RemoteAudio>),
+    RemoteQueuePage(u64, Result<Catalog, String>),
     RemoteDetails(u64, Vec<LyricLine>, Option<Vec<u8>>),
     Import(Result<Vec<PathBuf>>),
     Setting(Result<(), String>),
     Update(Box<updates::UpdateEvent>),
     License(Box<licenses::LicenseEvent>),
+    Approval(Box<approval::ApprovalEvent>),
+    SourceAccount(source_account::Update),
+    Federated(federated::Update),
 }
 
 enum RemoteAudio {
@@ -94,19 +111,25 @@ pub(super) struct MusicApp {
     show_path: bool,
     seek_preview: Option<u64>,
     notice: String,
+    offer_playback_login: bool,
     error: bool,
     cover: Option<egui::TextureHandle>,
     lyrics: Vec<LyricLine>,
+    lyric_focus: Option<(u64, usize)>,
     active_local: Option<String>,
     saved_at: Instant,
     providers: Vec<Provider>,
+    community: community::CommunityPanel,
+    federated: federated::Panel,
     source: Option<usize>,
     remote_search: String,
     search_kind: CatalogKind,
     remote_request: Option<OnlineRequest>,
     remote_history: Vec<OnlineRequest>,
     remote_title: String,
+    remote_error: Option<String>,
     catalog_cover: Option<egui::TextureHandle>,
+    kugou_art: std::collections::BTreeMap<String, egui::TextureHandle>,
     remote_rows: Vec<RemoteTrack>,
     remote_entries: Vec<CatalogEntry>,
     remote_more: bool,
@@ -118,11 +141,14 @@ pub(super) struct MusicApp {
     waiting_track: bool,
     importing: bool,
     show_source_settings: bool,
+    source_account: source_account::Panel,
     setting_values: std::collections::BTreeMap<String, String>,
     active_remote: Option<RemoteSelection>,
+    online_queue: remote_queue::OnlineQueue,
     remote_file: Option<tempfile::NamedTempFile>,
     updates: updates::UpdatePanel,
     license: licenses::LicensePanel,
+    approval: approval::ApprovalPanel,
     #[cfg(target_os = "windows")]
     rendered: bool,
 }
@@ -130,13 +156,22 @@ pub(super) struct MusicApp {
 impl MusicApp {
     pub(super) fn new(cc: &eframe::CreationContext<'_>, platform: Platform) -> Result<Self> {
         let data_dir = platform.data_dir()?;
+        let mut app = Self::open_at(&cc.egui_ctx, platform, data_dir)?;
+        if app.approval.approved_installation().is_some() {
+            app.refresh_sources(&cc.egui_ctx, true);
+        }
+        Ok(app)
+    }
+
+    fn open_at(ctx: &egui::Context, platform: Platform, data_dir: PathBuf) -> Result<Self> {
         let library = Library::open(&data_dir)?;
         let mut player = AudioPlayer::default();
         player.set_volume(library.session.volume);
-        platform::install_fonts(&cc.egui_ctx);
-        view::style(&cc.egui_ctx);
+        platform::install_fonts(ctx);
+        view::style(ctx);
         let (tx, rx) = mpsc::channel();
-        let mut app = Self {
+        let approval = approval::ApprovalPanel::new(platform.clone(), data_dir.clone());
+        Ok(Self {
             platform,
             data_dir,
             library,
@@ -153,19 +188,25 @@ impl MusicApp {
             show_path: false,
             seek_preview: None,
             notice: String::new(),
+            offer_playback_login: false,
             error: false,
             cover: None,
             lyrics: Vec::new(),
+            lyric_focus: None,
             active_local: None,
             saved_at: Instant::now(),
             providers: Vec::new(),
+            community: community::CommunityPanel::default(),
+            federated: federated::Panel::default(),
             source: None,
             remote_search: String::new(),
             search_kind: CatalogKind::Tracks,
             remote_request: None,
             remote_history: Vec::new(),
             remote_title: String::new(),
+            remote_error: None,
             catalog_cover: None,
+            kugou_art: Default::default(),
             remote_rows: Vec::new(),
             remote_entries: Vec::new(),
             remote_more: false,
@@ -177,16 +218,17 @@ impl MusicApp {
             waiting_track: false,
             importing: false,
             show_source_settings: false,
+            source_account: source_account::Panel::default(),
             setting_values: Default::default(),
             active_remote: None,
+            online_queue: remote_queue::OnlineQueue::default(),
             remote_file: None,
             updates: updates::UpdatePanel::default(),
             license: licenses::LicensePanel::default(),
+            approval,
             #[cfg(target_os = "windows")]
             rendered: false,
-        };
-        app.refresh_sources(&cc.egui_ctx, cfg!(target_os = "android"));
-        Ok(app)
+        })
     }
 
     fn send(&self, ctx: &egui::Context, task: impl FnOnce() -> Event + Send + 'static) {
@@ -199,6 +241,9 @@ impl MusicApp {
     }
 
     fn refresh_sources(&mut self, ctx: &egui::Context, starters: bool) {
+        if self.waiting_providers {
+            return;
+        }
         self.waiting_providers = true;
         let root = self.data_dir.join("plugins");
         self.send(ctx, move || {
@@ -213,6 +258,34 @@ impl MusicApp {
             });
             Event::Providers(providers, messages)
         });
+    }
+
+    fn replace_providers(&mut self, mut providers: Vec<Provider>) {
+        for builtin in Provider::builtin_public(&self.data_dir.join("plugins")) {
+            providers.retain(|provider| provider.id != builtin.id);
+            providers.push(builtin);
+        }
+        for provider in &mut providers {
+            provider.set_platform(self.platform.clone());
+            provider.set_jamendo_installation(self.approval.approved_installation());
+        }
+        let selected = self
+            .source
+            .and_then(|index| self.providers.get(index))
+            .map(|p| p.id.clone());
+        self.source = selected
+            .as_ref()
+            .and_then(|id| providers.iter().position(|p| &p.id == id))
+            .or_else(|| (!providers.is_empty()).then_some(0));
+        self.providers = providers;
+        if selected.as_ref()
+            != self
+                .source
+                .and_then(|i| self.providers.get(i))
+                .map(|p| &p.id)
+        {
+            self.reset_source_view();
+        }
     }
 
     fn import_picker(&mut self, ctx: &egui::Context, folder: bool) {
@@ -237,24 +310,49 @@ impl MusicApp {
 
     fn select_source(&mut self, index: usize, ctx: &egui::Context) {
         self.source = Some(index);
+        self.reset_source_view();
+        let provider = &self.providers[index];
+        if provider.is_jamendo()
+            && !matches!(
+                self.search_kind,
+                CatalogKind::Tracks | CatalogKind::Playlists
+            )
+        {
+            self.search_kind = CatalogKind::Tracks;
+        }
+        if provider.needs_configuration() {
+            return;
+        }
+        let kind = source::SourceKind::of(provider);
+        if provider.can("search")
+            && !self.remote_search.trim().is_empty()
+            && kind == source::SourceKind::Music
+        {
+            self.search_online(ctx, false);
+        } else if let Some(request) = kind.landing(provider) {
+            self.load_catalog(ctx, request, 0);
+        }
+        ctx.request_repaint();
+    }
+
+    fn reset_source_view(&mut self) {
+        self.close_source_account();
+        if self.offer_playback_login {
+            self.message("");
+        }
         self.setting_values.clear();
         self.show_source_settings = false;
         self.remote_rows.clear();
         self.remote_entries.clear();
         self.remote_title.clear();
+        self.remote_error = None;
         self.catalog_cover = None;
+        self.kugou_art.clear();
         self.remote_request = None;
         self.remote_history.clear();
         self.remote_more = false;
         self.search_ticket += 1;
         self.waiting_search = false;
-        if !self.remote_search.trim().is_empty() {
-            self.search_online(ctx, false);
-        } else if self.providers[index].can("home") {
-            self.load_catalog(ctx, OnlineRequest::Home, 0);
-        } else if self.providers[index].can("stations") {
-            self.load_catalog(ctx, OnlineRequest::List(CatalogKind::Stations), 0);
-        }
     }
 
     fn search_online(&mut self, ctx: &egui::Context, append: bool) {
@@ -266,21 +364,26 @@ impl MusicApp {
         }
         let query = self.remote_search.trim().to_owned();
         if query.is_empty() {
-            if self
+            if let Some(request) = self
                 .source
                 .and_then(|i| self.providers.get(i))
-                .is_some_and(|p| p.can("home"))
+                .and_then(|provider| source::SourceKind::of(provider).landing(provider))
             {
-                self.browse_online(ctx, OnlineRequest::Home);
+                self.browse_online(ctx, request);
             }
         } else {
-            self.browse_online(
-                ctx,
-                OnlineRequest::Search {
-                    query,
-                    kind: self.search_kind,
-                },
-            );
+            let kind = if self
+                .source
+                .and_then(|i| self.providers.get(i))
+                .is_some_and(|provider| {
+                    provider.native_roamdial()
+                        || (provider.is_public_catalog() && !provider.is_jamendo())
+                }) {
+                CatalogKind::Tracks
+            } else {
+                self.search_kind
+            };
+            self.browse_online(ctx, OnlineRequest::Search { query, kind });
         }
     }
 
@@ -303,8 +406,11 @@ impl MusicApp {
             self.remote_entries.clear();
             self.remote_title.clear();
             self.catalog_cover = None;
+            self.kugou_art.clear();
             self.remote_more = false;
+            self.remote_next_offset = 0;
         }
+        self.remote_error = None;
         self.search_ticket += 1;
         self.waiting_search = true;
         self.remote_request = Some(request.clone());
@@ -324,19 +430,21 @@ impl MusicApp {
         });
     }
 
+    fn online_selection(&self, track: RemoteTrack) -> Option<RemoteSelection> {
+        let provider = self.source.and_then(|i| self.providers.get(i)).cloned()?;
+        let radio = provider.native_roamdial()
+            || matches!(&self.remote_request, Some(OnlineRequest::Open(entry)) if entry.kind == CatalogKind::Stations);
+        Some(RemoteSelection {
+            provider,
+            track,
+            radio,
+        })
+    }
+
     fn play_remote(&mut self, ctx: &egui::Context, track: RemoteTrack) {
-        let Some(provider) = self.source.and_then(|i| self.providers.get(i)).cloned() else {
-            return;
-        };
-        let radio = matches!(&self.remote_request, Some(OnlineRequest::Open(entry)) if entry.kind == CatalogKind::Stations);
-        self.play_from_source(
-            ctx,
-            RemoteSelection {
-                provider,
-                track,
-                radio,
-            },
-        );
+        if let Some(selection) = self.online_selection(track) {
+            self.play_single_remote(ctx, selection);
+        }
     }
 
     fn play_from_source(&mut self, ctx: &egui::Context, selection: RemoteSelection) {
@@ -345,6 +453,9 @@ impl MusicApp {
             return;
         }
         self.persist();
+        if self.error {
+            self.message("");
+        }
         self.seek_preview = None;
         self.load_ticket += 1;
         let ticket = self.load_ticket;
@@ -400,19 +511,17 @@ impl MusicApp {
     fn receive(&mut self, ctx: &egui::Context) {
         while let Ok(event) = self.rx.try_recv() {
             match event {
+                Event::Federated(update) => self.receive_federated(update),
+                Event::SourceAccount(update) => self.receive_source_account(ctx, update),
                 Event::Providers(providers, messages) => {
-                    let selected = self
-                        .source
-                        .and_then(|i| self.providers.get(i))
-                        .map(|p| &p.id);
-                    self.source = selected
-                        .and_then(|id| providers.iter().position(|p| &p.id == id))
-                        .or_else(|| (!providers.is_empty()).then_some(0));
-                    self.providers = providers;
+                    self.replace_providers(providers);
                     self.waiting_providers = false;
                     if !messages.is_empty() {
                         self.show_error(messages.join("  "));
                     }
+                }
+                Event::CommunityInstalled { name, result } => {
+                    self.receive_community_install(name, result)
                 }
                 Event::Catalog(ticket, result) if ticket == self.search_ticket => {
                     self.waiting_search = false;
@@ -427,13 +536,55 @@ impl MusicApp {
                             self.remote_title = result.title;
                             self.remote_rows.extend(result.tracks);
                             self.remote_entries.extend(result.entries);
+                            if matches!(self.remote_request, Some(OnlineRequest::Home))
+                                && let Some(provider) = self
+                                    .source
+                                    .and_then(|i| self.providers.get(i))
+                                    .filter(|p| p.id == "kugou-lite")
+                            {
+                                let provider = provider.clone();
+                                for entry in self
+                                    .remote_entries
+                                    .iter()
+                                    .filter(|entry| {
+                                        entry.kind == CatalogKind::Playlists
+                                            && !entry.image_url.is_empty()
+                                    })
+                                    .take(8)
+                                {
+                                    let provider = provider.clone();
+                                    let (id, url) = (entry.id.clone(), entry.image_url.clone());
+                                    let tx = self.tx.clone();
+                                    let ctx = ctx.clone();
+                                    std::thread::spawn(move || {
+                                        if let Ok(bytes) = provider.cover(&url) {
+                                            let _ = tx.send(Event::KugouArt(ticket, id, bytes));
+                                            ctx.request_repaint();
+                                        }
+                                    });
+                                }
+                            }
                         }
-                        Err(error) => self.show_error(error),
+                        Err(error) => {
+                            let first = error.lines().next().unwrap_or_default();
+                            self.remote_error = Some(if first.contains("timed out") {
+                                "连接超时，请重试。".into()
+                            } else if first.contains("error sending request") {
+                                "无法连接音源服务器。请检查网络后重试。".into()
+                            } else {
+                                first.trim_start_matches("Error: ").to_owned()
+                            });
+                        }
                     }
                 }
                 Event::CatalogCover(ticket, cover) if ticket == self.search_ticket => {
                     self.catalog_cover =
                         cover.as_deref().and_then(|bytes| cover_texture(ctx, bytes));
+                }
+                Event::KugouArt(ticket, id, bytes) if ticket == self.search_ticket => {
+                    if let Some(texture) = cover_texture(ctx, &bytes) {
+                        self.kugou_art.insert(id, texture);
+                    }
                 }
                 Event::RemoteAudio(ticket, result) if ticket == self.load_ticket => {
                     self.waiting_track = false;
@@ -446,8 +597,11 @@ impl MusicApp {
                         }
                     }) {
                         Ok(cache) => self.remote_file = cache,
-                        Err(error) => self.show_error(error.to_string()),
+                        Err(error) => self.remote_playback_failed(ctx, &error.to_string()),
                     }
+                }
+                Event::RemoteQueuePage(generation, result) => {
+                    self.receive_remote_queue_page(ctx, generation, result);
                 }
                 Event::RemoteDetails(ticket, lyrics, cover) if ticket == self.load_ticket => {
                     self.lyrics = lyrics;
@@ -470,13 +624,14 @@ impl MusicApp {
                 },
                 Event::Update(event) => self.receive_update(ctx, *event),
                 Event::License(event) => self.receive_license(ctx, *event),
+                Event::Approval(event) => self.receive_approval(ctx, *event),
                 _ => {}
             }
         }
     }
 
     fn play_current(&mut self, ctx: &egui::Context, position: u64) {
-        let Some(id) = self.library.session.queue.current().map(str::to_owned) else {
+        let Some(id) = self.library.session.queue.current().cloned() else {
             return;
         };
         let Some(track) = self.library.track(&id).cloned() else {
@@ -484,6 +639,7 @@ impl MusicApp {
             return;
         };
         self.load_ticket += 1;
+        self.online_queue.clear();
         self.seek_preview = None;
         self.waiting_track = false;
         match self
@@ -540,6 +696,7 @@ impl MusicApp {
 
     fn step(&mut self, ctx: &egui::Context, previous: bool, manual: bool) {
         if self.active_remote.is_some() {
+            self.step_remote(ctx, previous, manual);
             return;
         }
         let queue = &mut self.library.session.queue;
@@ -558,7 +715,7 @@ impl MusicApp {
     fn current_track(&self) -> Option<&Track> {
         self.active_local
             .as_deref()
-            .or_else(|| self.library.session.queue.current())
+            .or_else(|| self.library.session.queue.current().map(String::as_str))
             .and_then(|id| self.library.track(id))
     }
 
@@ -576,18 +733,48 @@ impl MusicApp {
     }
 
     fn message(&mut self, text: impl Into<String>) {
+        self.offer_playback_login = false;
         self.notice = text.into();
         self.error = false;
     }
     fn show_error(&mut self, text: impl Into<String>) {
+        self.offer_playback_login = false;
         self.notice = text.into();
         self.error = true;
     }
+
+    fn show_playback_error(&mut self, error: &str) {
+        let first = error.lines().next().unwrap_or("").trim();
+        let (code, reason) = first.split_once(": ").unwrap_or(("", first));
+        let reason = reason
+            .trim_start_matches("Error: ")
+            .trim_end_matches(" (native)")
+            .trim();
+        let needs_login = code == "signIn"
+            || (code == "unavailable"
+                && (reason.starts_with("请先登录")
+                    || reason.starts_with("请登录")
+                    || reason.starts_with("登录后才能播放")
+                    || reason.eq_ignore_ascii_case("Sign in to play this")));
+        let text = if needs_login {
+            "请先登录此音源，然后重新播放。"
+        } else if code == "unavailable" && (reason.contains("版权") || reason.contains("copyright"))
+        {
+            "此音源暂时无法播放这首歌。可能需要 VIP，或该曲目暂无播放版权。"
+        } else if first.contains("timed out") || first.contains("error sending request") {
+            "无法连接音源，请检查网络后重试。"
+        } else if reason.is_empty() {
+            "播放失败，请重试。"
+        } else {
+            reason
+        };
+        self.show_error(text);
+        self.offer_playback_login = needs_login;
+    }
 }
 
-impl eframe::App for MusicApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.receive(ctx);
+impl MusicApp {
+    fn update_music(&mut self, ctx: &egui::Context) {
         let dropped: Vec<_> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -598,14 +785,13 @@ impl eframe::App for MusicApp {
         if !dropped.is_empty() {
             self.add_paths(&dropped);
         }
-        if self.active_local.is_some() && !self.player.is_paused() && self.player.has_ended() {
-            self.step(ctx, false, false);
-        }
-        if self.active_remote.is_some()
-            && self.player.has_ended()
-            && let Some(error) = self.player.take_stream_error()
-        {
-            self.show_error(error);
+        if !self.player.is_paused() && self.player.has_ended() {
+            if let Some(error) = self.player.take_stream_error() {
+                self.player.pause();
+                self.show_error(error);
+            } else {
+                self.step(ctx, false, false);
+            }
         }
         if self.active_local.is_some() && self.saved_at.elapsed() >= Duration::from_secs(8) {
             self.persist();
@@ -618,7 +804,9 @@ impl eframe::App for MusicApp {
             ctx.request_repaint_after(Duration::from_millis(140));
         }
         if ctx.input(|i| i.key_pressed(egui::Key::BrowserBack)) {
-            if self.page == Page::Online
+            if self.page == Page::Sources {
+                self.page = Page::Online;
+            } else if self.page == Page::Online
                 && let Some(previous) = self.remote_history.pop()
             {
                 self.load_catalog(ctx, previous, 0);
@@ -639,6 +827,18 @@ impl eframe::App for MusicApp {
             }
         }
         self.render(ctx);
+    }
+}
+
+impl eframe::App for MusicApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.receive(ctx);
+        self.poll_approval(ctx);
+        if self.approval.approved_installation().is_some() {
+            self.update_music(ctx);
+        } else {
+            self.render_approval(ctx);
+        }
         #[cfg(target_os = "windows")]
         if !self.rendered {
             self.rendered = true;

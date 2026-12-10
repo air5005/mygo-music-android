@@ -8,6 +8,8 @@ use winit::platform::android::activity::AndroidApp;
 
 const STORE: &str = "AndroidKeyStore";
 const ALIAS: &str = "mygo-music-rust-license-session";
+const INSTALLATION_ALIAS: &str = "mygo-music-rust-installation-approval";
+const SOURCE_ALIAS: &str = "mygo-music-rust-source-session";
 const TRANSFORMATION: &str = "AES/GCM/NoPadding";
 const VERSION: u8 = 1;
 const NONCE_LEN: usize = 12;
@@ -21,13 +23,29 @@ const PURPOSE_ENCRYPT_DECRYPT: i32 = 3;
 static KEY_LOCK: Mutex<()> = Mutex::new(());
 
 pub(super) fn protect(app: &AndroidApp, data: &[u8]) -> Result<Vec<u8>> {
+    protect_with_alias(app, ALIAS, data)
+}
+
+pub(super) fn protect_installation(app: &AndroidApp, data: &[u8]) -> Result<Vec<u8>> {
+    protect_with_alias(app, INSTALLATION_ALIAS, data)
+}
+
+pub(super) fn protect_source(app: &AndroidApp, data: &[u8]) -> Result<Vec<u8>> {
+    protect_with_alias(app, SOURCE_ALIAS, data)
+}
+
+pub(super) fn unprotect_source(app: &AndroidApp, data: &[u8]) -> Result<Vec<u8>> {
+    unprotect_with_alias(app, SOURCE_ALIAS, data)
+}
+
+fn protect_with_alias(app: &AndroidApp, alias: &str, data: &[u8]) -> Result<Vec<u8>> {
     ensure!(data.len() <= MAX_PLAINTEXT, "授权会话数据过长");
     let _lock = KEY_LOCK
         .lock()
         .map_err(|_| anyhow!("Android 授权存储暂不可用"))?;
     with_jni(app, |env| {
         let store = open_store(env)?;
-        let alias = env.new_string(ALIAS)?;
+        let alias = env.new_string(alias)?;
         let cipher = open_encryption_cipher(env, &store, &alias)?;
         let iv = env.call_method(&cipher, "getIV", "()[B", &[])?.l()?;
         ensure!(!iv.is_null(), "Android Keystore 未生成会话随机数");
@@ -55,6 +73,14 @@ pub(super) fn protect(app: &AndroidApp, data: &[u8]) -> Result<Vec<u8>> {
 }
 
 pub(super) fn unprotect(app: &AndroidApp, record: &[u8]) -> Result<Vec<u8>> {
+    unprotect_with_alias(app, ALIAS, record)
+}
+
+pub(super) fn unprotect_installation(app: &AndroidApp, record: &[u8]) -> Result<Vec<u8>> {
+    unprotect_with_alias(app, INSTALLATION_ALIAS, record)
+}
+
+fn unprotect_with_alias(app: &AndroidApp, alias: &str, record: &[u8]) -> Result<Vec<u8>> {
     ensure!(
         (HEADER_LEN + TAG_LEN..=HEADER_LEN + TAG_LEN + MAX_PLAINTEXT).contains(&record.len())
             && record.first() == Some(&VERSION),
@@ -65,7 +91,7 @@ pub(super) fn unprotect(app: &AndroidApp, record: &[u8]) -> Result<Vec<u8>> {
         .map_err(|_| anyhow!("Android 授权存储暂不可用"))?;
     with_jni(app, |env| {
         let store = open_store(env)?;
-        let alias = env.new_string(ALIAS)?;
+        let alias = env.new_string(alias)?;
         let key = get_key(env, &store, &alias)?;
         ensure!(!key.is_null(), "本机 Android 授权密钥不存在");
         let cipher = cipher(env)?;
@@ -119,6 +145,30 @@ pub(super) fn forget(app: &AndroidApp) -> Result<()> {
         Ok(())
     })
     .context("无法删除 Android 授权会话密钥")
+}
+
+pub(super) fn is_television(app: &AndroidApp) -> Result<bool> {
+    with_jni(app, |env| {
+        // SAFETY: The live AndroidApp owns the activity global reference for the duration of this call.
+        let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+        let manager = env
+            .call_method(
+                &activity,
+                "getPackageManager",
+                "()Landroid/content/pm/PackageManager;",
+                &[],
+            )?
+            .l()?;
+        let feature = env.new_string("android.software.leanback")?;
+        Ok(env
+            .call_method(
+                &manager,
+                "hasSystemFeature",
+                "(Ljava/lang/String;)Z",
+                &[JValue::Object(feature.as_ref())],
+            )?
+            .z()?)
+    })
 }
 
 pub(super) fn installed_build(app: &AndroidApp) -> Result<i64> {

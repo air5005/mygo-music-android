@@ -1,3 +1,4 @@
+mod installation;
 #[cfg(test)]
 mod tests;
 
@@ -24,12 +25,16 @@ use crate::update::{
     VerifiedDownload, stage_download,
 };
 
+use installation::{INSTALLATION_DOWNLOADS, INSTALLATION_UPDATES};
+pub(crate) use installation::{Installation, InstallationStatus, InstallationVault};
+
 pub(crate) const ORIGIN: &str = match option_env!("MYGO_LICENSE_ORIGIN") {
     Some(origin) => origin,
     None => "https://license.yaochuhong.ccwu.cc",
 };
 const APP_ID: &str = "mygo-music-rust";
 const CHANNEL: &str = "private";
+const ACCOUNT_DOWNLOADS: &str = "/api/downloads/";
 const MAX_JSON_BYTES: usize = 256 * 1024;
 const JSON_TIMEOUT: Duration = Duration::from_secs(25);
 const BINARY: &str = "application/octet-stream";
@@ -352,7 +357,48 @@ impl AuthorizationClient {
         let reply = self.exchange("/api/apps/updates", Some(session), Some(json!({
             "team_id":team_id,"app_id":APP_ID,"platform":self.target.key(),"channel":CHANNEL,"current_build":current_build,
         })))?;
-        read_update(reply, &self.origin, self.target, current_build)
+        read_update(
+            reply,
+            &self.origin,
+            self.target,
+            current_build,
+            ACCOUNT_DOWNLOADS,
+        )
+    }
+
+    pub(crate) fn check_installation_update(
+        &self,
+        installation: &Installation,
+        current_build: u64,
+    ) -> Result<PrivateUpdate, AuthError> {
+        if i64::try_from(current_build).is_err() {
+            return Err(AuthError::InvalidInput);
+        }
+        let reply = self.exchange_with_bearer(
+            INSTALLATION_UPDATES,
+            Some(installation.approved_credential()?),
+            Some(json!({"current_build":current_build})),
+        )?;
+        read_update(
+            reply,
+            &self.origin,
+            self.target,
+            current_build,
+            INSTALLATION_DOWNLOADS,
+        )
+    }
+
+    pub(crate) fn query_jamendo(
+        &self,
+        installation: &Installation,
+        request: Value,
+    ) -> Result<Value, AuthError> {
+        self.exchange_with_limit(
+            "/api/apps/mygo-music-rust/installation/jamendo",
+            Some(installation.approved_credential()?),
+            Some(request),
+            4 * 1024 * 1024,
+        )
     }
 
     #[expect(
@@ -369,9 +415,41 @@ impl AuthorizationClient {
         cancel: &AtomicBool,
         progress: impl FnMut(DownloadProgress),
     ) -> Result<PrivateDownload, AuthError> {
+        self.download_checked(selected, directory, cancel, progress, None, || {
+            self.check(session, team_id, current_build)
+        })
+    }
+
+    pub(crate) fn download_installation_update(
+        &self,
+        installation: &Installation,
+        current_build: u64,
+        selected: &PrivateRelease,
+        directory: &Path,
+        cancel: &AtomicBool,
+        progress: impl FnMut(DownloadProgress),
+    ) -> Result<PrivateDownload, AuthError> {
+        self.download_checked(
+            selected,
+            directory,
+            cancel,
+            progress,
+            Some(installation.approved_credential()?),
+            || self.check_installation_update(installation, current_build),
+        )
+    }
+
+    fn download_checked(
+        &self,
+        selected: &PrivateRelease,
+        directory: &Path,
+        cancel: &AtomicBool,
+        progress: impl FnMut(DownloadProgress),
+        download_credential: Option<&str>,
+        check: impl FnOnce() -> Result<PrivateUpdate, AuthError>,
+    ) -> Result<PrivateDownload, AuthError> {
         let deadline = Instant::now() + DOWNLOAD_TIMEOUT;
-        let recheck = check_download_cancel(cancel)
-            .and_then(|()| self.check(session, team_id, current_build));
+        let recheck = check_download_cancel(cancel).and_then(|()| check());
         check_download_cancel(cancel)?;
         let recheck = recheck?;
         if !recheck.allowed {
@@ -389,14 +467,17 @@ impl AuthorizationClient {
         let url = recheck
             .download_url
             .ok_or(AuthError::NotAuthorized(recheck.reason))?;
-        // The short-lived ticket authorizes this exact URL. The account bearer stays on JSON API requests.
-        let response = self
+        // Account download tickets are self-contained. The device endpoint additionally
+        // requires its credential and accepts it only on the checked device download URL.
+        let mut request = self
             .client
             .get(url)
             .header(ACCEPT, BINARY)
-            .header(ACCEPT_ENCODING, "identity")
-            .send()
-            .map_err(network_error);
+            .header(ACCEPT_ENCODING, "identity");
+        if let Some(credential) = download_credential {
+            request = request.bearer_auth(credential);
+        }
+        let response = request.send().map_err(network_error);
         check_download_cancel(cancel)?;
         let response = require_ok(response?)?;
         let size = binary_size(response.headers())?;
@@ -425,6 +506,28 @@ impl AuthorizationClient {
         session: Option<&Session>,
         body: Option<Value>,
     ) -> Result<T, AuthError> {
+        if session.is_some_and(Session::is_expired) {
+            return Err(AuthError::SessionExpired);
+        }
+        self.exchange_with_bearer(path, session.map(Session::token), body)
+    }
+
+    fn exchange_with_bearer<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        bearer: Option<&str>,
+        body: Option<Value>,
+    ) -> Result<T, AuthError> {
+        self.exchange_with_limit(path, bearer, body, MAX_JSON_BYTES)
+    }
+
+    fn exchange_with_limit<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        bearer: Option<&str>,
+        body: Option<Value>,
+        max_bytes: usize,
+    ) -> Result<T, AuthError> {
         let url = self
             .origin
             .join(path)
@@ -437,13 +540,13 @@ impl AuthorizationClient {
         request = request
             .header(ACCEPT, "application/json")
             .header(ACCEPT_ENCODING, "identity");
-        if let Some(session) = session {
-            if session.is_expired() {
-                return Err(AuthError::SessionExpired);
-            }
-            request = request.bearer_auth(session.token());
+        if let Some(bearer) = bearer {
+            request = request.bearer_auth(bearer);
         }
-        read_json(require_ok(request.send().map_err(network_error)?)?)
+        read_json_with_limit(
+            require_ok(request.send().map_err(network_error)?)?,
+            max_bytes,
+        )
     }
 }
 
@@ -485,6 +588,7 @@ fn read_update(
     origin: &Url,
     target: Target,
     current_build: u64,
+    download_prefix: &str,
 ) -> Result<PrivateUpdate, AuthError> {
     if !valid_reason(&reply.reason) {
         return Err(AuthError::InvalidResponse);
@@ -514,7 +618,7 @@ fn read_update(
     let download_url = reply
         .download_url
         .as_deref()
-        .map(|url| ticket_url(origin, &release.id, url))
+        .map(|url| ticket_url(origin, download_prefix, &release.id, url))
         .transpose()?;
     let digest = merge_digests([
         hex_digest(reply.sha256.as_deref())?,
@@ -564,8 +668,13 @@ fn parse_origin(value: &str) -> Result<Url, AuthError> {
     Ok(url)
 }
 
-fn ticket_url(origin: &Url, release: &str, raw: &str) -> Result<Url, AuthError> {
-    let expected_path = format!("api/downloads/{release}");
+fn ticket_url(
+    origin: &Url,
+    download_prefix: &str,
+    release: &str,
+    raw: &str,
+) -> Result<Url, AuthError> {
+    let expected_path = format!("{}{release}", download_prefix.trim_start_matches('/'));
     let (path, query) = raw
         .strip_prefix(origin.scheme())
         .and_then(|url| url.strip_prefix("://"))
@@ -703,11 +812,18 @@ fn require_ok(response: Response) -> Result<Response, AuthError> {
     })
 }
 
-fn read_json<T: DeserializeOwned>(mut response: Response) -> Result<T, AuthError> {
+fn read_json<T: DeserializeOwned>(response: Response) -> Result<T, AuthError> {
+    read_json_with_limit(response, MAX_JSON_BYTES)
+}
+
+fn read_json_with_limit<T: DeserializeOwned>(
+    mut response: Response,
+    max_bytes: usize,
+) -> Result<T, AuthError> {
     let deadline = Instant::now() + JSON_TIMEOUT;
     if response
         .content_length()
-        .is_some_and(|length| length > MAX_JSON_BYTES as u64)
+        .is_some_and(|length| length > max_bytes as u64)
     {
         return Err(AuthError::InvalidResponse);
     }
@@ -730,7 +846,7 @@ fn read_json<T: DeserializeOwned>(mut response: Response) -> Result<T, AuthError
         if count == 0 {
             break;
         }
-        if bytes.len() + count > MAX_JSON_BYTES {
+        if bytes.len() + count > max_bytes {
             return Err(AuthError::InvalidResponse);
         }
         bytes.extend_from_slice(&chunk[..count]);

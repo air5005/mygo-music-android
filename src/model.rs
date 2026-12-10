@@ -631,25 +631,35 @@ impl Default for Session {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Queue {
-    items: Vec<String>,
+pub struct Queue<T = String> {
+    items: Vec<T>,
     order: Vec<usize>,
     at: Option<usize>,
     shuffle: bool,
     pub repeat: Repeat,
 }
 
-impl Queue {
-    pub fn items(&self) -> &[String] {
+impl<T> Default for Queue<T> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            order: Vec::new(),
+            at: None,
+            shuffle: false,
+            repeat: Repeat::Off,
+        }
+    }
+}
+
+impl<T> Queue<T> {
+    pub fn items(&self) -> &[T] {
         &self.items
     }
 
-    pub fn current(&self) -> Option<&str> {
-        self.current_index()
-            .and_then(|index| self.items.get(index))
-            .map(String::as_str)
+    pub fn current(&self) -> Option<&T> {
+        self.current_index().and_then(|index| self.items.get(index))
     }
 
     pub fn current_index(&self) -> Option<usize> {
@@ -660,12 +670,12 @@ impl Queue {
         (&self.order, self.at)
     }
 
-    pub fn select(&mut self, index: usize) -> Option<&str> {
+    pub fn select(&mut self, index: usize) -> Option<&T> {
         self.at = Some(self.order.iter().position(|&item| item == index)?);
         self.current()
     }
 
-    pub fn replace(&mut self, items: Vec<String>, index: usize) {
+    pub fn replace(&mut self, items: Vec<T>, index: usize) {
         if items.is_empty() {
             return;
         }
@@ -684,7 +694,7 @@ impl Queue {
         self.at = None;
     }
 
-    pub fn next(&mut self, manual: bool) -> Option<&str> {
+    pub fn next(&mut self, manual: bool) -> Option<&T> {
         let at = self.at?;
         if !manual && self.repeat == Repeat::One {
             return self.current();
@@ -697,21 +707,60 @@ impl Queue {
         self.current()
     }
 
-    pub fn previous(&mut self) -> Option<&str> {
+    pub fn previous(&mut self) -> Option<&T> {
         let at = self.at?;
         self.at = Some(at.checked_sub(1).unwrap_or(self.order.len() - 1));
         self.current()
     }
 
-    pub fn enqueue(&mut self, id: impl Into<String>) -> bool {
-        let id = id.into();
-        if self.items.contains(&id) {
+    pub fn enqueue(&mut self, item: T) -> bool
+    where
+        T: PartialEq,
+    {
+        if self.items.contains(&item) {
             return false;
         }
         self.order.push(self.items.len());
-        self.items.push(id);
+        self.items.push(item);
         self.at.get_or_insert(0);
         true
+    }
+
+    pub fn play_next(&mut self, item: T, matches: impl Fn(&T) -> bool) -> bool {
+        let Some(mut at) = self.at else {
+            self.extend([item]);
+            return true;
+        };
+        if matches(&self.items[self.order[at]]) {
+            return false;
+        }
+        let index = if let Some(previous) = self.order.iter().position(|&i| matches(&self.items[i]))
+        {
+            let index = self.order.remove(previous);
+            at -= usize::from(previous < at);
+            index
+        } else {
+            let index = self.items.len();
+            self.items.push(item);
+            index
+        };
+        self.order.insert(at + 1, index);
+        self.at = Some(at);
+        true
+    }
+
+    pub fn extend(&mut self, items: impl IntoIterator<Item = T>) {
+        let start = self.items.len();
+        self.items.extend(items);
+        if self.items.len() == start {
+            return;
+        }
+        self.order.extend(start..self.items.len());
+        let was_empty = self.at.is_none();
+        let at = *self.at.get_or_insert(0);
+        if self.shuffle {
+            fastrand::shuffle(&mut self.order[at + usize::from(!was_empty)..]);
+        }
     }
 
     pub fn remove(&mut self, index: usize) -> bool {

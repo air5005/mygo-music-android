@@ -1,0 +1,251 @@
+[
+  {
+    "name": "Network Radio",
+    "category": "radio",
+    "repository": "https://github.com/eutleek/mygo-radio",
+    "note": "无需账号。可播放网络电台的 MP3、AAC 等直链，个别电台的流地址可能变动。",
+    "package": {
+      "url": "https://github.com/eutleek/mygo-radio/releases/download/v1.2.0/mygo-radio-1.2.0.zip",
+      "sha256": "cfd1c89b416c728ba9554d9ae608306166d4f4ecfacf21d4042ad5cd79b5e8c4",
+      "id": "radio",
+      "version": "1.2.0",
+      "platforms": ["windows", "android"]
+    }
+  },
+  {
+    "name": "蜻蜓 FM",
+    "category": "radio",
+    "repository": "https://github.com/hhym/mygo-music-qingtingfm-main",
+    "note": "公开电台有 MP3 直链，无需账号。扫码登录、付费内容及 FFmpeg 转码不可用。",
+    "package": {
+      "url": "https://github.com/hhym/mygo-music-qingtingfm-main/releases/download/v1.7.0/qingtingfm-1.7.0.zip",
+      "sha256": "38a84c2027a1b1023b37a84d2729673e65feb2cf0e7516d05751ff4b238cdfd0",
+      "id": "qingting",
+      "version": "1.7.0",
+      "platforms": ["windows", "android"]
+    }
+  },
+  {
+    "name": "阿基米德 FM",
+    "category": "radio",
+    "repository": "https://github.com/hhym/mygo-music-ajmide-plugin",
+    "note": "可搜索专辑并打开含 M4A 直链的节目。直播 HLS 和电台续播暂不可用。",
+    "package": {
+      "url": "https://codeload.github.com/hhym/mygo-music-ajmide-plugin/zip/d5de5eefa17df6aab8e93cc4ed102a41784b3712",
+      "sha256": "169f0befdeadc315aea423bb7d2a45917a160eda6c9ae29088982deff328f792",
+      "id": "ajmide",
+      "version": "1.0.0",
+      "platforms": ["windows", "android"]
+    }
+  },
+  {
+    "name": "央广／云听与喜马拉雅电台",
+    "category": "radio",
+    "repository": "https://github.com/andy8401/mygo-music-cnradio",
+    "note": "上游依赖 Python 桥接程序处理直播流，源码归档也超过 32 MiB 安装上限。",
+    "package": null
+  },
+  {
+    "name": "小宇宙",
+    "category": "radio",
+    "repository": "https://github.com/shensl4499/mygo-music-xiaoyuzhou",
+    "note": "查询播客、节目和播放地址均需要小宇宙账号会话，上游需要交互式登录。",
+    "package": null
+  },
+  {
+    "name": "喜马拉雅",
+    "category": "radio",
+    "repository": "https://github.com/specialhua/mygo-ximalaya",
+    "note": "可浏览公开专辑并播放可直连的公开节目。网页登录、账号订阅、已购和会员内容暂不可用。",
+    "package": {
+      "url": "https://codeload.github.com/specialhua/mygo-ximalaya/zip/5084fa6ed17ff2b698fb7ccd554d028c6630bc1c",
+      "sha256": "d8b316908651e2f973e613f47d303c6176c77f065dfe689219f4769fbe8c2f6e",
+      "id": "ximalaya",
+      "version": "0.1.4",
+      "platforms": ["windows", "android"]
+    }
+  },
+  {
+    "name": "猫耳 FM",
+    "category": "radio",
+    "repository": "https://github.com/hhym/mygo-music-missevan-plugin",
+    "note": "无需账号。仅可播放提供普通音频文件直链的节目，Widevine 加密的 HLS 节目须在官方客户端收听。",
+    "package": {
+      "url": "https://github.com/hhym/mygo-music-missevan-plugin/releases/download/v1.1.1/mygo-music-missevan-plugin-1.1.1.zip",
+      "sha256": "88dba8631adf776dcb658270256019faf82393e96b1d809da7776988bb7ec703",
+      "id": "missevan-music",
+      "version": "1.1.1",
+      "platforms": ["windows", "android"]
+    }
+  },
+  {
+    "name": "懒人听书",
+    "category": "radio",
+    "repository": "https://github.com/hhym/mygo-music-lrts-plugin",
+    "note": "可浏览公开书目。收听须在插件设置提供本人账号的有效 Cookie，微信扫码暂不可用。",
+    "package": {
+      "url": "https://github.com/hhym/mygo-music-lrts-plugin/releases/download/lrts-v1.2.0/lrts-1.2.0.zip",
+      "sha256": "ad325169f617f596d298472ad4f0f919612cd0a05173e81ab8c5d683cf82f108",
+      "id": "lrts",
+      "version": "1.2.0",
+      "platforms": ["windows", "android"]
+    }
+  },
+  {
+    "name": "天方听书",
+    "category": "radio",
+    "repository": "https://github.com/hhym/mygo-music-tingbook-plugin",
+    "note": "可浏览公开书目。收听须在插件设置提供本人账号的有效 Cookie，微信扫码暂不可用。",
+    "package": {
+      "url": "https://github.com/hhym/mygo-music-tingbook-plugin/releases/download/v1.2.0/tingbook-1.2.0.zip",
+      "sha256": "25f62a54b102eeba5595e4e4be3f61097096d007bd202a56e8fd275e419e7f92",
+      "id": "tingbook",
+      "version": "1.2.0",
+      "platforms": ["windows", "android"]
+    }
+  },
+  {
+    "name": "Pocket Casts",
+    "category": "radio",
+    "repository": "https://github.com/louisgreen0726/mygo-music-pocket-casts",
+    "note": "无需账号即可浏览公开播客和收听支持直连的节目。网页登录同步和需要 FFmpeg 转码的 HE-AAC 节目暂不可用。",
+    "package": {
+      "url": "https://github.com/louisgreen0726/mygo-music-pocket-casts/releases/download/v0.1.2/plugin.zip",
+      "sha256": "96f251c57d32bb43284120d40d85779690888ea5cf6ae67635deaa12c760b987",
+      "id": "pocket-casts",
+      "version": "0.1.2",
+      "platforms": ["windows", "android"]
+    }
+  },
+  {
+    "name": "Overcast",
+    "category": "radio",
+    "repository": "https://github.com/YeeYeung/mygo-music-overcast",
+    "note": "可搜索公开播客、打开 RSS 链接并收听直链节目。从 Overcast 账号导入订阅需要网页认证，暂不可用。",
+    "package": {
+      "url": "https://codeload.github.com/YeeYeung/mygo-music-overcast/zip/5ee48fd2214ace960b424a947984fccab201c81a",
+      "sha256": "7cfc26092b15a1fd5fd16ee5042608b356295e6a0096609e48d66889d701ec99",
+      "id": "overcast",
+      "version": "0.1.0",
+      "platforms": ["windows", "android"]
+    }
+  },
+  {
+    "name": "Apple Podcasts",
+    "category": "radio",
+    "repository": "https://github.com/AceYKN/mygo-music-apple-podcasts",
+    "note": "上游预览版只提供 Windows x64，播放依赖专用桌面辅助程序，首次登录需要 Chrome，进度同步需要配套宿主。",
+    "package": null
+  },
+  {
+    "name": "Navidrome／Subsonic",
+    "category": "library",
+    "repository": "https://github.com/TexasOct/mygo-subsonic",
+    "note": "需要可访问的兼容服务器。填写服务器、账号和密码后在音源设置登录。",
+    "package": {
+      "url": "https://github.com/TexasOct/mygo-subsonic/releases/download/v0.1.10/mygo-subsonic-0.1.10.zip",
+      "sha256": "4356094fdac17cc2ddc3e6835b4aaa49e88ed66d86a21c4b2286a5bbdd3fc726",
+      "id": "subsonic",
+      "version": "0.1.10",
+      "platforms": ["windows", "android"]
+    }
+  },
+  {
+    "name": "Emby／Jellyfin",
+    "category": "library",
+    "repository": "https://github.com/LYJW131/mygo-music-emby-jellyfin",
+    "note": "需要可访问的 Emby 或 Jellyfin 服务器，并在插件设置填写 API 密钥或账号密码。",
+    "package": {
+      "url": "https://github.com/LYJW131/mygo-music-emby-jellyfin/releases/download/v0.1.0/mygo-music-emby-jellyfin-v0.1.0.zip",
+      "sha256": "f306ad6980c3cdb953cf0c3dbba57a95a4229c2f6d500664a9859aa7acf56a58",
+      "id": "emby",
+      "version": "0.1.0",
+      "platforms": ["windows", "android"]
+    }
+  },
+  {
+    "name": "飞牛 fnOS",
+    "category": "library",
+    "repository": "https://github.com/yusgsysh/mygo-music-fnos-plugin",
+    "note": "需要可访问的飞牛 fnOS、启用的飞牛音乐服务及本人账号。",
+    "package": {
+      "url": "https://github.com/yusgsysh/mygo-music-fnos-plugin/releases/download/v1.1.2/fnos-music.zip",
+      "sha256": "cacb9b4e4ca9fb94b2db55b1c74ff78a9a369a65da7f7206f7717942b25593f1",
+      "id": "fnos-music",
+      "version": "1.1.2",
+      "platforms": ["windows", "android"]
+    }
+  },
+  {
+    "name": "群晖 Audio Station",
+    "category": "library",
+    "repository": "https://github.com/liuxiaofengone/synology-DSAudio-mygo-music-plugin",
+    "note": "需要可访问的群晖 Audio Station 和 DSM 账号。填写服务器、账号、密码及启用双重验证时的验证码，再登录音源。",
+    "package": {
+      "url": "https://github.com/liuxiaofengone/synology-DSAudio-mygo-music-plugin/releases/download/v0.1.3/synology-audio-0.1.3.zip",
+      "sha256": "c8184dbdd11b1127fffb2644db5f14d5d4d563b77c3f61d58f65996df34f8dd5",
+      "id": "synology-audio",
+      "version": "0.1.3",
+      "platforms": ["windows", "android"]
+    }
+  },
+  {
+    "name": "Ampache",
+    "category": "library",
+    "repository": "https://github.com/benhaotang/mygo-music-Ampache",
+    "note": "需要可访问的 Ampache 兼容服务、完整的 API 地址、账号及 API 密码。",
+    "package": {
+      "url": "https://codeload.github.com/benhaotang/mygo-music-Ampache/zip/a256ee8e7c15c5f6282195cf0e6fc73ffaf6d1bb",
+      "sha256": "2e600a66a7e790ebd1fc03867f3950d3273bdd8cc6142be81c4b4161524a519a",
+      "id": "ampache",
+      "version": "0.2.0",
+      "platforms": ["windows", "android"]
+    }
+  },
+  {
+    "name": "云路音乐",
+    "category": "library",
+    "repository": "https://github.com/biaobiaobiao108/mygo-yun-music",
+    "note": "需要自建且可访问的云路音乐服务。按服务器设置填写播放器密码或本人用户账号。",
+    "package": {
+      "url": "https://codeload.github.com/biaobiaobiao108/mygo-yun-music/zip/d8a6177d228a29bb27cfe7fdbe5709e1be19ef74",
+      "sha256": "ad93b654178e747dc757c2e3a2eedf225374ff6b894e305e2ec29c2f7619f752",
+      "id": "yun-music",
+      "version": "1.1.2",
+      "platforms": ["windows", "android"]
+    }
+  },
+  {
+    "name": "WebDAV",
+    "category": "library",
+    "repository": "https://github.com/iko233/webdav4mygo",
+    "note": "需要可访问的 WebDAV 音乐目录和相应凭据。安装纯 JavaScript 版以浏览和播放文件，依赖桌面辅助程序的封面缓存暂不可用。",
+    "package": {
+      "url": "https://codeload.github.com/iko233/webdav4mygo/zip/39a57a84be9861f0893b2b4d1265ac6586793faa",
+      "sha256": "2890ef840f1a1d111519a02a246daa58627a25844aaa5f35979f943e6d984c4a",
+      "id": "webdav4mygo",
+      "version": "0.3.5",
+      "platforms": ["windows", "android"]
+    }
+  },
+  {
+    "name": "百度网盘",
+    "category": "library",
+    "repository": "https://github.com/hhym/mygo-music-baidupan-main",
+    "note": "浏览和播放均需百度账号的扫码或网页认证会话，上游没有手动凭据设置。",
+    "package": null
+  },
+  {
+    "name": "115 网盘",
+    "category": "library",
+    "repository": "https://github.com/hhym/mygo-music-115-plugin",
+    "note": "需要本人 115 账号。在插件设置填写有效 Cookie 后可浏览和播放网盘音频，网页登录暂不可用。",
+    "package": {
+      "url": "https://github.com/hhym/mygo-music-115-plugin/releases/download/pan115-v1.0.6/pan115-1.0.6.zip",
+      "sha256": "99495980b40193edca5a8db4a3e7ac0e2e0a74640157db5f2205c794f196d5f9",
+      "id": "pan115",
+      "version": "1.0.6",
+      "platforms": ["windows", "android"]
+    }
+  }
+]

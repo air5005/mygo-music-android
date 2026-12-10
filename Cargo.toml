@@ -1,6 +1,6 @@
 [package]
 name = "mygo-music-rust"
-version = "0.1.2"
+version = "0.1.14"
 edition = "2024"
 license = "AGPL-3.0-only"
 description = "A native Rust music player for Windows and Android"
@@ -21,6 +21,7 @@ boa_gc = "0.22"
 boa_runtime = { version = "0.22", default-features = false, features = ["fetch", "url"] }
 eframe = { version = "0.33.3", default-features = false, features = ["default_fonts", "glow", "x11", "wayland", "android-native-activity"] }
 fastrand = "2"
+getrandom = "0.4"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 http = "1"
 lofty = "0.22"
@@ -36,6 +37,8 @@ sha2 = "0.10"
 symphonia = { version = "0.5.5", default-features = false, features = ["aac", "mp3", "ogg", "vorbis", "wav"] }
 tempfile = "3"
 zip = { version = "2.4", default-features = false, features = ["deflate"] }
+qrcodegen = "1.8.0"
+quircs = "0.10.3"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 rfd = { version = "0.15", default-features = false }

@@ -2222,7 +2222,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "mygo-music-rust"
-version = "0.1.2"
+version = "0.1.14"
 dependencies = [
  "aes",
  "android_logger",
@@ -2233,12 +2233,15 @@ dependencies = [
  "boa_runtime",
  "eframe",
  "fastrand",
+ "getrandom 0.4.4",
  "http",
  "image",
  "jni 0.21.1",
  "lofty",
  "log",
  "md5",
+ "qrcodegen",
+ "quircs",
  "regex",
  "reqwest",
  "rfd",
@@ -2979,6 +2982,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
+name = "qrcodegen"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
+
+[[package]]
 name = "quick-error"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3047,6 +3056,17 @@ dependencies = [
  "socket2",
  "tracing",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "quircs"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d71dee9e56835add6f9c26227e6c690b19eda9414f5affc666c3ec833ba140dc"
+dependencies = [
+ "num-derive",
+ "num-traits",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

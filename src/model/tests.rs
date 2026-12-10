@@ -27,32 +27,46 @@ fn replays_recorded_go_lyrics_and_filename_behavior() {
 
 #[test]
 fn natural_end_and_manual_skip_follow_different_repeat_rules() {
-    let mut queue = Queue::default();
+    let mut queue = Queue::<String>::default();
     queue.replace(vec!["a".into(), "b".into(), "c".into()], 2);
     assert_eq!(queue.next(false), None);
-    assert_eq!(queue.current(), Some("c"));
-    assert_eq!(queue.next(true), Some("a"));
-    assert_eq!(queue.previous(), Some("c"));
+    assert_eq!(queue.current().map(String::as_str), Some("c"));
+    assert_eq!(queue.next(true).map(String::as_str), Some("a"));
+    assert_eq!(queue.previous().map(String::as_str), Some("c"));
     queue.repeat = Repeat::One;
-    assert_eq!(queue.next(false), Some("c"));
-    assert_eq!(queue.next(true), Some("a"));
+    assert_eq!(queue.next(false).map(String::as_str), Some("c"));
+    assert_eq!(queue.next(true).map(String::as_str), Some("a"));
     queue.repeat = Repeat::All;
     queue.select(2);
-    assert_eq!(queue.next(false), Some("a"));
+    assert_eq!(queue.next(false).map(String::as_str), Some("a"));
 }
 
 #[test]
 fn shuffle_keeps_current_track_and_restores_original_order() {
-    let mut queue = Queue::default();
+    let mut queue = Queue::<String>::default();
     queue.replace(vec!["a".into(), "b".into(), "c".into()], 1);
     queue.toggle_shuffle();
-    assert_eq!(queue.current(), Some("b"));
-    assert_ne!(queue.next(false), Some("b"));
+    assert_eq!(queue.current().map(String::as_str), Some("b"));
+    assert_ne!(queue.next(false).map(String::as_str), Some("b"));
     let selected = queue.current().unwrap().to_owned();
     queue.toggle_shuffle();
-    assert_eq!(queue.current(), Some(selected.as_str()));
+    assert_eq!(queue.current(), Some(&selected));
     assert_eq!(queue.items(), ["a", "b", "c"]);
     assert!(!queue.enqueue(selected));
+}
+
+#[test]
+fn play_next_moves_existing_items_and_preserves_the_current_track() {
+    let mut queue = Queue::<String>::default();
+    queue.replace(vec!["a".into(), "b".into(), "c".into()], 1);
+    assert!(queue.play_next("a".into(), |item| item == "a"));
+    assert_eq!(queue.current().map(String::as_str), Some("b"));
+    assert_eq!(queue.next(true).map(String::as_str), Some("a"));
+    assert!(queue.play_next("d".into(), |item| item == "d"));
+    assert!(!queue.play_next("a".into(), |item| item == "a"));
+    assert_eq!(queue.next(true).map(String::as_str), Some("d"));
+    assert_eq!(queue.next(true).map(String::as_str), Some("c"));
+    assert_eq!(queue.items(), ["a", "b", "c", "d"]);
 }
 
 #[test]
@@ -83,7 +97,7 @@ fn save_round_trip_preserves_library_and_queue_position() {
     assert_eq!(loaded.liked, std::slice::from_ref(&id));
     assert_eq!(loaded.recent, std::slice::from_ref(&id));
     assert_eq!(loaded.playlists[0].tracks, std::slice::from_ref(&id));
-    assert_eq!(loaded.session.queue.current(), Some(id.as_str()));
+    assert_eq!(loaded.session.queue.current(), Some(&id));
     assert!(loaded.session.queue.shuffle());
     assert_eq!(loaded.session.position_ms, 500);
     assert_eq!(loaded.session.volume, 0.4);

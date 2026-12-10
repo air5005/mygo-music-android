@@ -1,12 +1,22 @@
+mod account;
 mod catalog;
 mod host;
+mod jamendo;
+mod public_catalogs;
+mod roamdial;
 mod search_params;
 mod starters;
 
 #[cfg(test)]
 mod tests;
 
+pub(crate) use account::{Account, LoginInteraction, LoginPrompt};
 pub use catalog::{Catalog, CatalogEntry, CatalogKind};
+pub use starters::CommunityPackage;
+
+pub(crate) fn is_starter(id: &str) -> bool {
+    starters::is_starter(id)
+}
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -23,7 +33,7 @@ use serde_json::{Value, json};
 type Settings = BTreeMap<String, String>;
 type Storage = BTreeMap<String, Value>;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Provider {
     pub id: String,
     pub name: String,
@@ -35,8 +45,20 @@ pub struct Provider {
     permissions: Vec<String>,
     request_headers: Vec<RequestHeaders>,
     translations: BTreeMap<String, String>,
+    platform: crate::platform::Platform,
     exports: BTreeSet<String>,
     session: Arc<Mutex<Option<host::Session>>>,
+    public_catalog: Option<public_catalogs::PublicCatalog>,
+    jamendo_installation: Option<crate::authorization::Installation>,
+}
+
+impl std::fmt::Debug for Provider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Provider")
+            .field("id", &self.id)
+            .field("version", &self.version)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -242,6 +264,44 @@ impl Provider {
         starters::install(root)
     }
 
+    pub(crate) fn builtin_public(root: &Path) -> Vec<Self> {
+        public_catalogs::providers(root)
+    }
+
+    pub(crate) fn is_public_catalog(&self) -> bool {
+        self.public_catalog.is_some()
+    }
+
+    pub(crate) fn is_jamendo(&self) -> bool {
+        matches!(
+            self.public_catalog,
+            Some(public_catalogs::PublicCatalog::Jamendo)
+        )
+    }
+
+    pub(crate) fn needs_configuration(&self) -> bool {
+        self.is_jamendo() && self.jamendo_installation.is_none() && !self.encrypted_path().is_file()
+    }
+
+    pub(crate) fn set_jamendo_installation(
+        &mut self,
+        installation: Option<&crate::authorization::Installation>,
+    ) {
+        if self.is_jamendo() {
+            self.jamendo_installation = installation.cloned();
+        }
+    }
+
+    pub(crate) fn jamendo_page(&self, kind: CatalogKind, id: &str) -> Option<String> {
+        self.is_jamendo()
+            .then(|| jamendo::page_url(kind, id))
+            .flatten()
+    }
+
+    pub fn install_community(root: &Path, package: &CommunityPackage) -> Result<(), String> {
+        starters::install_community(root, package)
+    }
+
     fn load(root: &Path, dir: &Path) -> Result<Self, String> {
         let dir = dir.canonicalize().map_err(display)?;
         let manifest: Manifest = read_json(&dir.join("plugin.json"))?;
@@ -284,8 +344,11 @@ impl Provider {
                 .chain(manifest.permissions.request_headers)
                 .collect(),
             translations,
+            platform: crate::platform::Platform::default(),
             exports: BTreeSet::new(),
             session: Arc::default(),
+            public_catalog: None,
+            jamendo_installation: None,
         };
         provider.exports = host::exports(&provider)?;
         Ok(provider)
@@ -296,6 +359,14 @@ impl Provider {
     }
 
     pub fn get_setting(&self, key: &str) -> Option<String> {
+        if self.is_jamendo() && key == jamendo::CLIENT_ID {
+            return self
+                .read_storage(true)
+                .ok()?
+                .remove(key)?
+                .as_str()
+                .map(str::to_owned);
+        }
         read_optional::<Settings>(&self.data_dir.join("settings.json"))
             .unwrap_or_default()
             .remove(key)
@@ -303,6 +374,9 @@ impl Provider {
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<(), String> {
         let mut session = self.session.lock().map_err(display)?;
+        if self.is_jamendo() && key == jamendo::CLIENT_ID {
+            return jamendo::set_client_id(self, value);
+        }
         let path = self.data_dir.join("settings.json");
         let mut settings: Settings = read_optional(&path)?;
         settings.insert(key.to_owned(), value.to_owned());
@@ -337,7 +411,7 @@ impl Provider {
         let result = session
             .as_ref()
             .ok_or("Plugin runtime is unavailable")?
-            .call(method, params);
+            .call(method, params, None);
         match result {
             Ok(result) => result,
             Err(error) => {
@@ -348,15 +422,37 @@ impl Provider {
     }
 
     pub fn search(&self, query: &str, offset: usize) -> Result<SearchResult, String> {
-        self.call_typed(
-            "search",
-            json!({"query": query, "kind": "tracks", "offset": offset}),
-        )
+        if let Some(catalog) = self.public_catalog {
+            return catalog.search(self, query, offset);
+        }
+        if self.native_roamdial() {
+            return roamdial::search(query, offset);
+        }
+        self.call_typed("search", self.search_params(query, "tracks", offset))
+    }
+
+    pub(crate) fn native_roamdial(&self) -> bool {
+        self.id == "roamdial"
+            && self.version == "0.1.0"
+            && allows(&self.permissions, "roamdial.com")
+    }
+
+    fn search_params(&self, query: &str, kind: &str, offset: usize) -> Value {
+        let mut params = json!({"query": query, "kind": kind, "offset": offset});
+        if self.id == "fanqie-music" {
+            params["keyword"] = Value::String(query.to_owned());
+        }
+        params
     }
 
     pub fn stream(&self, id: &str, quality: &str) -> Result<Stream, String> {
-        let mut stream: Stream =
-            self.call_typed("stream", json!({"id": id, "quality": quality}))?;
+        let mut stream = if let Some(catalog) = self.public_catalog {
+            catalog.stream(self, id)?
+        } else if self.native_roamdial() {
+            roamdial::stream(id)?
+        } else {
+            self.call_typed("stream", json!({"id": id, "quality": quality}))?
+        };
         stream.plugin_dir = self.dir.clone();
         if stream.url.starts_with("file://") {
             if stream.local_path().is_none() {
@@ -431,8 +527,7 @@ impl Provider {
         }
         let settings =
             read_optional::<Settings>(&self.data_dir.join("settings.json")).unwrap_or_default();
-        let storage =
-            read_optional::<Storage>(&self.data_dir.join("storage.json")).unwrap_or_default();
+        let storage = self.read_storage(true).unwrap_or_default();
         let mut headers = BTreeMap::new();
         for rule in &self.request_headers {
             if !rule.kinds.is_empty() && !rule.kinds.iter().any(|value| value == kind) {

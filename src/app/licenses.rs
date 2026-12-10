@@ -161,7 +161,7 @@ impl MusicApp {
         });
     }
 
-    fn chosen_build(&self) -> anyhow::Result<u64> {
+    pub(super) fn chosen_build(&self) -> anyhow::Result<u64> {
         #[cfg(target_os = "android")]
         return u64::try_from(self.platform.installed_build()?).map_err(Into::into);
         #[cfg(not(target_os = "android"))]
@@ -356,7 +356,7 @@ impl MusicApp {
                     && self.license.profile.is_some()
                     && self.license.team.is_some();
                 if ui
-                    .add_enabled(can_check, egui::Button::new("检查授权更新"))
+                    .add_enabled(can_check, egui::Button::new("用账号检查"))
                     .clicked()
                 {
                     self.check_private(ui.ctx());
@@ -403,13 +403,14 @@ impl MusicApp {
 
     fn login_view(&mut self, ui: &mut Ui) {
         if self.license.challenge.is_some() {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.license.code)
+                    .hint_text("验证码")
+                    .desired_width(160.0)
+                    .password(true)
+                    .char_limit(12),
+            );
             ui.horizontal_wrapped(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.license.code)
-                        .hint_text("验证码")
-                        .password(true)
-                        .char_limit(12),
-                );
                 if ui
                     .add_enabled(
                         !self.license.code.trim().is_empty(),
@@ -431,27 +432,26 @@ impl MusicApp {
             ui.selectable_value(&mut self.license.channel, LoginChannel::Email, "邮箱登录");
             ui.selectable_value(&mut self.license.channel, LoginChannel::Sms, "手机号登录");
         });
-        ui.horizontal_wrapped(|ui| {
-            let hint = if self.license.channel == LoginChannel::Email {
-                "邮箱地址"
-            } else {
-                "手机号"
-            };
-            ui.add(
-                egui::TextEdit::singleline(&mut self.license.target)
-                    .hint_text(hint)
-                    .char_limit(254),
-            );
-            if ui
-                .add_enabled(
-                    !self.license.target.trim().is_empty(),
-                    egui::Button::new("发送验证码"),
-                )
-                .clicked()
-            {
-                self.request_code(ui.ctx());
-            }
-        });
+        let hint = if self.license.channel == LoginChannel::Email {
+            "邮箱地址"
+        } else {
+            "手机号"
+        };
+        ui.add(
+            egui::TextEdit::singleline(&mut self.license.target)
+                .hint_text(hint)
+                .desired_width(280.0)
+                .char_limit(254),
+        );
+        if ui
+            .add_enabled(
+                !self.license.target.trim().is_empty(),
+                egui::Button::new("发送验证码"),
+            )
+            .clicked()
+        {
+            self.request_code(ui.ctx());
+        }
     }
 }
 
@@ -465,5 +465,38 @@ fn decision_text(reason: &str) -> &'static str {
         "use_expired" | "license_expired" => "所选团队的 MyGo 授权已到期。",
         "upgrade_ineligible" => "新版本超出了所选团队的升级权益期限。",
         _ => "当前团队没有此版本的升级权限。",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::Platform;
+
+    #[test]
+    fn login_form_stays_within_a_narrow_phone_viewport() {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = MusicApp::open_at(&ctx, Platform::default(), dir.path().into()).unwrap();
+        app.license.target = "listener@example.test".into();
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(320.0, 640.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let right = ui.max_rect().right();
+                    app.login_view(ui);
+                    assert!(
+                        ui.min_rect().right() <= right,
+                        "login form exceeds the panel width"
+                    );
+                });
+            },
+        );
     }
 }

@@ -29,6 +29,7 @@ pub fn run() -> eframe::Result {
     )
 }
 
+#[cfg(not(target_os = "android"))]
 fn open(options: eframe::NativeOptions, platform: platform::Platform) -> eframe::Result {
     eframe::run_native(
         platform::APP_NAME,
@@ -45,10 +46,18 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     );
     let platform = platform::Platform::android(app.clone());
     let options = eframe::NativeOptions {
-        android_app: Some(app),
+        android_app: Some(app.clone()),
         ..Default::default()
     };
-    if let Err(error) = open(options, platform) {
+    let result = eframe::run_native(
+        platform::APP_NAME,
+        options,
+        Box::new(move |cc| {
+            let inner = app::MusicApp::new(cc, platform)?;
+            Ok(Box::new(platform::AndroidInsetsApp::new(inner, app)))
+        }),
+    );
+    if let Err(error) = result {
         log::error!("Unable to launch MyGo Music Rust: {error}");
     }
 }

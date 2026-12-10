@@ -2,10 +2,15 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
+#[cfg(any(target_os = "android", test))]
+mod android_insets;
 #[cfg(target_os = "android")]
 mod android_license;
 #[cfg(target_os = "android")]
 mod android_update;
+
+#[cfg(target_os = "android")]
+pub(crate) use android_insets::AndroidInsetsApp;
 #[cfg(target_os = "windows")]
 mod windows_license;
 
@@ -16,7 +21,7 @@ pub(crate) enum AndroidInstallOutcome {
     InstallerOpened,
 }
 
-pub(crate) const APP_NAME: &str = "MyGo Music Rust";
+pub(crate) const APP_NAME: &str = "imusic";
 
 pub(crate) fn install_fonts(ctx: &egui::Context) {
     #[cfg(target_os = "windows")]
@@ -58,6 +63,40 @@ pub(crate) struct Platform {
 }
 
 impl Platform {
+    pub(crate) fn protect_source(&self, bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
+        #[cfg(target_os = "windows")]
+        return windows_license::protect(bytes);
+        #[cfg(target_os = "android")]
+        return android_license::protect_source(self.android_app()?, bytes);
+        #[cfg(not(any(target_os = "windows", target_os = "android")))]
+        {
+            let _ = bytes;
+            anyhow::bail!("此平台没有音源账户密钥库")
+        }
+    }
+
+    pub(crate) fn unprotect_source(&self, bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
+        #[cfg(target_os = "windows")]
+        return windows_license::unprotect(bytes);
+        #[cfg(target_os = "android")]
+        return android_license::unprotect_source(self.android_app()?, bytes);
+        #[cfg(not(any(target_os = "windows", target_os = "android")))]
+        {
+            let _ = bytes;
+            anyhow::bail!("此平台没有音源账户密钥库")
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) fn protect_installation(&self, bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
+        windows_license::protect(bytes)
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) fn unprotect_installation(&self, bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
+        windows_license::unprotect(bytes)
+    }
+
     #[cfg(target_os = "windows")]
     pub(crate) fn protect_license(&self, bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
         windows_license::protect(bytes)
@@ -81,6 +120,21 @@ impl Platform {
     #[cfg(target_os = "android")]
     pub(crate) fn unprotect_license(&self, ciphertext: &[u8]) -> anyhow::Result<Vec<u8>> {
         android_license::unprotect(self.android_app()?, ciphertext)
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn protect_installation(&self, bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
+        android_license::protect_installation(self.android_app()?, bytes)
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn unprotect_installation(&self, bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
+        android_license::unprotect_installation(self.android_app()?, bytes)
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn is_television(&self) -> anyhow::Result<bool> {
+        android_license::is_television(self.android_app()?)
     }
 
     #[cfg(target_os = "android")]

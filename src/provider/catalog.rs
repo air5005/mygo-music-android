@@ -78,8 +78,11 @@ impl Provider {
         kind: CatalogKind,
         offset: usize,
     ) -> Result<Catalog, String> {
+        if self.is_jamendo() && kind == CatalogKind::Playlists {
+            return super::jamendo::playlists(self, Some(query), offset);
+        }
         let mut result = Catalog::with_title(format!("搜索 · {}", kind.label()));
-        if kind == CatalogKind::Tracks {
+        if kind == CatalogKind::Tracks || self.public_catalog.is_some() {
             let songs = self.search(query, offset)?;
             result.tracks = songs.tracks;
             result.more = songs.more;
@@ -88,20 +91,23 @@ impl Provider {
         let key = kind
             .search_key()
             .ok_or_else(|| format!("{}不支持关键词搜索", kind.label()))?;
-        let value = self.call(
-            "search",
-            json!({"query": query, "kind":key, "offset":offset}),
-        )?;
+        let value = self.call("search", self.search_params(query, key, offset))?;
         result.add_object(&value)?;
         Ok(result)
     }
 
     pub fn catalog_home(&self) -> Result<Catalog, String> {
+        if self.native_roamdial() {
+            return super::roamdial::home();
+        }
         let value = self.call("home", Value::Null)?;
         Catalog::browse(self.name.clone(), value)
     }
 
     pub fn catalog_list(&self, kind: CatalogKind, offset: usize) -> Result<Catalog, String> {
+        if self.is_jamendo() && kind == CatalogKind::Playlists {
+            return super::jamendo::playlists(self, None, offset);
+        }
         let mut result = Catalog::with_title(kind.label().into());
         match kind {
             CatalogKind::Tracks => {
@@ -121,17 +127,23 @@ impl Provider {
     }
 
     pub fn catalog_open(&self, entry: &CatalogEntry, offset: usize) -> Result<Catalog, String> {
+        if self.is_jamendo() && entry.kind == CatalogKind::Playlists {
+            return super::jamendo::playlist(self, entry);
+        }
         let mut result = Catalog::with_title(entry.name.clone());
         let (method, params) = match entry.kind {
-            CatalogKind::Albums => ("album", json!({"id": entry.id})),
+            CatalogKind::Albums => ("album", json!({"id": entry.id, "offset": offset})),
             CatalogKind::Artists => ("artist", json!({"id": entry.id})),
-            CatalogKind::Playlists => ("playlist", json!({"id": entry.id})),
+            CatalogKind::Playlists => ("playlist", json!({"id": entry.id, "offset": offset})),
             CatalogKind::Shows => ("show", json!({"id": entry.id, "offset": offset})),
             CatalogKind::Stations => {
                 result.add_tracks(&self.call("stationNext", json!({"id": entry.id}))?)?;
                 return Ok(result);
             }
             CatalogKind::Browse => {
+                if self.native_roamdial() {
+                    return super::roamdial::browse(&entry.id);
+                }
                 return Catalog::browse(
                     entry.name.clone(),
                     self.call("browse", json!({"page":entry.id}))?,
@@ -244,6 +256,36 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_passes_keyword_only_to_fanqie() {
+        let root = tempfile::tempdir().unwrap();
+        for (id, expects_keyword) in [("fanqie-music", true), ("another-source", false)] {
+            let dir = root.path().join(id);
+            std::fs::create_dir(&dir).unwrap();
+            let manifest = json!({"id": id, "name": id, "version": "1.0.0", "main": "index.js"});
+            std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
+            let js = format!(
+                r#"export function search({{ query, keyword, kind, offset, page = 1 }}) {{
+                    if (query !== "客家歌" || offset !== 0 || page !== 1 ||
+                        ({expects_keyword} ? keyword !== query : keyword !== undefined)) {{
+                        return {{ tracks: [] }};
+                    }}
+                    return {{ tracks: [{{ id: kind, name: query }}] }};
+                }}"#
+            );
+            std::fs::write(dir.join("index.js"), js).unwrap();
+            let provider = Provider::load(root.path(), &dir).unwrap();
+            let tracks = provider.search("客家歌", 0).unwrap().tracks;
+            assert_eq!(tracks.len(), 1, "{id}: song search");
+            assert_eq!(tracks[0].id, "tracks");
+            let albums = provider
+                .catalog_search("客家歌", CatalogKind::Albums, 0)
+                .unwrap();
+            assert_eq!(albums.tracks.len(), 1, "{id}: catalog search");
+            assert_eq!(albums.tracks[0].id, "albums");
+        }
+    }
 
     #[test]
     fn browse_collects_track_rows_and_typed_navigation_from_sections() {
